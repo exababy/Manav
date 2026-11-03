@@ -53,6 +53,7 @@ function wrap(s, n) {
  * @returns Buffer
  */
 function receiptEscpos(r, opts = {}) {
+  if (r.type === 'creport') return reportEscpos(r, opts);
   const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
   const N = r.options.paperWidth === 58 ? 32 : 48;
   const bytes = [];
@@ -156,6 +157,94 @@ function receiptEscpos(r, opts = {}) {
   const feed = Math.max(0, Math.min(10, Number(opts.feed ?? 4)));
   for (let i = 0; i < feed; i++) raw(0x0a);
   if (opts.cut !== false && String(opts.cut) !== '0') raw(GS, 0x56, 0x42, 0x00); // kısmi kesim
+  return typeof Buffer !== 'undefined' ? Buffer.from(bytes) : Uint8Array.from(bytes);
+}
+
+const dmy = (d) => String(d || '').slice(0, 10).split('-').reverse().join('.');
+
+/** Müşteri satış raporu (58mm = 32, 80mm = 48 karakter) */
+function reportEscpos(r, opts = {}) {
+  const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
+  const N = r.options.paperWidth === 58 ? 32 : 48;
+  const bytes = [];
+  const raw = (...b) => bytes.push(...b);
+  const txt = (s) => bytes.push(...encode(s, charset));
+  const ln = (s = '') => { txt(s); raw(0x0a); };
+  const align = (a) => raw(ESC, 0x61, a === 'center' ? 1 : a === 'right' ? 2 : 0);
+  const bold = (on) => raw(ESC, 0x45, on ? 1 : 0);
+  const size = (w, h) => raw(GS, 0x21, ((w - 1) << 4) | (h - 1));
+  const sep = (ch = '-') => ln(ch.repeat(N));
+  const units = ['KG', 'KASA', 'ADET'];
+  const cell = (v) => (v ? fmtQty(v) : '');
+
+  raw(ESC, 0x40);
+  if (charset === 'cp857') raw(ESC, 0x74, Number(opts.codepage ?? 13) & 0xff);
+  const c = r.company;
+  align('center');
+  bold(true);
+  size(2, 2);
+  for (const l of wrap(c.name || '', Math.floor(N / 2))) ln(l);
+  size(1, 1);
+  if (c.branch) ln(c.branch);
+  bold(false);
+  if (c.phone) ln(`TEL : ${c.phone}`);
+  sep('=');
+  bold(true);
+  ln(r.title);
+  bold(false);
+  align('left');
+  bold(true);
+  for (const l of wrap(r.customer.name || '', N)) ln(l);
+  bold(false);
+  ln(`Tarih: ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}`);
+  ln(`Fiş sayısı: ${r.sales.length}`);
+  sep();
+
+  if (N >= 48) {
+    // ürün(18) kg(8) kasa(6) adet(6) tutar(10)
+    ln(padR('Ürün', 18) + padL('KG', 8) + padL('KASA', 6) + padL('ADET', 6) + padL('Tutar', 10));
+    sep();
+    for (const p of r.products) {
+      ln(padR(p.name, 18) + padL(cell(p.KG), 8) + padL(cell(p.KASA), 6) + padL(cell(p.ADET), 6) + padL(fmtMoney(p.total), 10));
+    }
+    sep();
+    bold(true);
+    ln(padR('Toplam', 18) + padL(cell(r.totals.KG), 8) + padL(cell(r.totals.KASA), 6) + padL(cell(r.totals.ADET), 6) + padL(fmtMoney(r.totals.total), 10));
+    bold(false);
+  } else {
+    for (const p of r.products) {
+      ln(lr(p.name, fmtMoney(p.total), N));
+      ln(` ${units.filter((u) => p[u]).map((u) => `${fmtQty(p[u])} ${u}`).join('  ')}`);
+    }
+    sep();
+    bold(true);
+    ln(`Toplam: ${units.filter((u) => r.totals[u]).map((u) => `${fmtQty(r.totals[u])} ${u}`).join('  ')}`);
+    bold(false);
+  }
+  if (!r.products.length) { align('center'); ln('Bu tarih aralığında satış yok'); align('left'); }
+  sep();
+  const tw = Math.min(N, 30);
+  const tot = (l, v) => ln(' '.repeat(N - tw) + lr(`${l} :`, fmtMoney(v), tw));
+  tot('Tutar', r.totals.total);
+  if (r.discount) tot('Iskonto', r.discount);
+  bold(true);
+  size(1, 2);
+  tot('Net Satış', r.net);
+  size(1, 1);
+  bold(false);
+  if (r.sales.length) {
+    sep();
+    ln('Fişler');
+    for (const s of r.sales) ln(lr(`${s.doc_no}  ${dmy(s.date)}`, fmtMoney(s.total), N));
+  }
+  sep();
+  align('center');
+  if (r.printedAt) ln(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`);
+  if (r.options.footer) ln(r.options.footer);
+  align('left');
+  const feed = Math.max(0, Math.min(10, Number(opts.feed ?? 4)));
+  for (let i = 0; i < feed; i++) raw(0x0a);
+  if (opts.cut !== false && String(opts.cut) !== '0') raw(GS, 0x56, 0x42, 0x00);
   return typeof Buffer !== 'undefined' ? Buffer.from(bytes) : Uint8Array.from(bytes);
 }
 

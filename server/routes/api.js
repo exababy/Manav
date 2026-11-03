@@ -7,7 +7,7 @@ const settings = require('../lib/settings');
 const auth = require('../lib/auth');
 const { CATALOG } = require('../lib/catalog');
 const { buildSaleReceipt, buildPaymentReceipt } = require('../lib/receipt');
-const { pivotByUnit } = require('../lib/report');
+const { pivotByUnit, reportDoc } = require('../lib/report');
 const { receiptPdf } = require('../lib/pdf-node');
 const { receiptEscpos } = require('../lib/escpos');
 const { nowStr, todayStr, round2, round3, pad, HttpError } = require('../lib/util');
@@ -81,7 +81,9 @@ module.exports = function api(db, secret) {
   r.get('/print/:token', h(async (req, res) => {
     const p = auth.verifyToken(req.params.token, secret);
     if (!p || p.p !== 'print') throw new HttpError(401, 'Yazdırma bağlantısının süresi dolmuş. Fişi uygulamadan tekrar açın.');
-    const rc = await buildReceipt(p.type, Number(p.id));
+    const rc = p.type === 'creport'
+      ? await buildCustomerReport(Number(p.id), { from: p.from, to: p.to })
+      : await buildReceipt(p.type, Number(p.id));
     res.json({ receipt: rc, escpos: escposFor(rc, await settings.getAll(db)).toString('base64') });
   }));
 
@@ -727,9 +729,9 @@ module.exports = function api(db, secret) {
   }));
 
   // Bir müşteriye tarih aralığında satılan ürünler (KG / KASA / ADET)
-  r.get('/reports/customer', h(async (req, res) => {
-    const [from, to] = dateRange(req.query);
-    const cid = Number(req.query.customer_id);
+  /** Müşteri satış raporu (ekran + yazdırma ortak modeli) */
+  async function buildCustomerReport(cid, q) {
+    const [from, to] = dateRange(q);
     const c = await db.get('SELECT id, name FROM customers WHERE id = ?', [cid]);
     if (!c) throw new HttpError(404, 'Müşteri bulunamadı');
     const items = await db.all(
@@ -741,14 +743,40 @@ module.exports = function api(db, secret) {
       `SELECT id, doc_no, date, total, discount, payment_type FROM sales
         WHERE cancelled = 0 AND customer_id = ? AND date BETWEEN ? AND ?
         ORDER BY date, id`, [cid, from, to]);
-    const discount = round2(sales.reduce((a, s) => a + Number(s.discount), 0));
-    res.json({
+    const base = {
       customer: c, from: from.slice(0, 10), to: to.slice(0, 10),
       ...pivotByUnit(items),
-      discount,
+      discount: round2(sales.reduce((a, s) => a + Number(s.discount), 0)),
       net: round2(sales.reduce((a, s) => a + Number(s.total), 0)),
       sales: sales.map((s) => ({ ...s, total: round2(s.total) })),
-    });
+    };
+    return reportDoc(base, await settings.getAll(db), nowStr());
+  }
+
+  r.get('/reports/customer', h(async (req, res) => {
+    res.json(applyWidth(await buildCustomerReport(Number(req.query.customer_id), req.query), req.query));
+  }));
+
+  r.get('/reports/customer.pdf', h(async (req, res) => {
+    const rc = applyWidth(await buildCustomerReport(Number(req.query.customer_id), req.query), req.query);
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${rc.docNo}.pdf"`);
+    res.send(await receiptPdf(rc));
+  }));
+
+  r.get('/reports/customer/escpos', h(async (req, res) => {
+    const rc = applyWidth(await buildCustomerReport(Number(req.query.customer_id), req.query), req.query);
+    const buf = escposFor(rc, await settings.getAll(db), req.query);
+    if (req.query.format === 'base64') return res.json({ base64: buf.toString('base64') });
+    res.set('Content-Type', 'application/octet-stream');
+    res.send(buf);
+  }));
+
+  r.post('/reports/customer/print-link', h(async (req, res) => {
+    const cid = Number(req.query.customer_id);
+    const [from, to] = dateRange(req.query);
+    await buildCustomerReport(cid, req.query); // müşteri var mı
+    res.json({ token: auth.signToken({ p: 'print', type: 'creport', id: cid, from: from.slice(0, 10), to: to.slice(0, 10) }, secret, 24 * 7) });
   }));
 
   return r;

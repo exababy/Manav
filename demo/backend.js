@@ -9,7 +9,7 @@ const { CATALOG } = require('../server/lib/catalog');
 const { amountToWords } = require('../server/lib/words');
 const { receiptEscpos } = require('../server/lib/escpos');
 const { renderPdf } = require('../server/lib/pdf');
-const { pivotByUnit } = require('../server/lib/report');
+const { pivotByUnit, reportDoc } = require('../server/lib/report');
 const { nowStr, todayStr, round2, round3, pad, splitDate, HttpError } = require('../server/lib/util');
 
 const KEY = 'yns_demo_db_v1';
@@ -644,22 +644,41 @@ on('GET', '/reports/summary', ({ query }) => {
   };
 });
 
-on('GET', '/reports/customer', ({ query }) => {
+function buildCustomerReport(cid, query) {
   const [from, to] = dateRange(query);
-  const cid = Number(query.customer_id);
   const c = db.customers.find((x) => x.id === cid);
   if (!c) throw new HttpError(404, 'Müşteri bulunamadı');
   const sales = db.sales
     .filter((s) => !s.cancelled && s.customer_id === cid && s.date >= from && s.date <= to)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
   const ids = new Set(sales.map((s) => s.id));
-  return {
+  return reportDoc({
     customer: { id: c.id, name: c.name }, from: from.slice(0, 10), to: to.slice(0, 10),
     ...pivotByUnit(db.sale_items.filter((i) => ids.has(i.sale_id))),
     discount: round2(sales.reduce((a, s) => a + s.discount, 0)),
     net: round2(sales.reduce((a, s) => a + s.total, 0)),
     sales: sales.map((s) => ({ id: s.id, doc_no: s.doc_no, date: s.date, total: s.total, discount: s.discount, payment_type: s.payment_type })),
-  };
+  }, settingsAll(), nowStr());
+}
+const reportEscposB64 = (rc) => {
+  const s = settingsAll();
+  const bytes = receiptEscpos(rc, { codepage: s.escpos_codepage, charset: s.escpos_charset, cut: s.escpos_cut, feed: s.escpos_feed });
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+on('GET', '/reports/customer', ({ query }) => withWidth(buildCustomerReport(Number(query.customer_id), query), query));
+on('GET', '/reports/customer\\.pdf', ({ query }) => receiptPdf(withWidth(buildCustomerReport(Number(query.customer_id), query), query)));
+on('GET', '/reports/customer/escpos', ({ query }) => {
+  const b64 = reportEscposB64(withWidth(buildCustomerReport(Number(query.customer_id), query), query));
+  if (query.format === 'base64') return { base64: b64 };
+  return Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)).buffer;
+});
+on('POST', '/reports/customer/print-link', ({ query }) => {
+  const rc = buildCustomerReport(Number(query.customer_id), query);
+  const json = JSON.stringify({ receipt: rc, escpos: reportEscposB64(rc) });
+  const utf8 = String.fromCharCode(...new TextEncoder().encode(json));
+  return { data: btoa(utf8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
 });
 
 /**

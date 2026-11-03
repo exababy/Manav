@@ -1,7 +1,54 @@
 // Fişin ekran/yazdırma (HTML) görünümü — örnek fiş tasarımına göre
 import { esc, money, qty } from './core.js';
 
+const dmy = (d) => String(d || '').slice(0, 10).split('-').reverse().join('.');
+
+/** Müşteri satış raporu görünümü */
+function reportHtml(rc) {
+  const c = rc.company;
+  const narrow = rc.options.paperWidth === 58;
+  const units = ['KG', 'KASA', 'ADET'];
+  const cell = (v) => (v ? qty(v) : '');
+  const range = rc.from === rc.to ? dmy(rc.from) : `${dmy(rc.from)} - ${dmy(rc.to)}`;
+  const rows = narrow
+    ? `<div class="it2">${rc.products.map((p) => `
+        <div class="l2" style="padding-left:0"><span class="l1">${esc(p.name)}</span><span>${money(p.total)}</span></div>
+        <div class="l2"><span>${units.filter((u) => p[u]).map((u) => `${qty(p[u])} ${u}`).join('  ')}</span><span></span></div>`).join('')}</div>`
+    : `<table class="it">
+        <tr><td class="nm"><b>Ürün</b></td>${units.map((u) => `<td class="n"><b>${u}</b></td>`).join('')}<td class="n"><b>Tutar</b></td></tr>
+        ${rc.products.map((p) => `<tr><td class="nm">${esc(p.name)}</td>${units.map((u) => `<td class="n">${cell(p[u])}</td>`).join('')}<td class="n">${money(p.total)}</td></tr>`).join('')}
+        <tr><td colspan="5"><hr class="d"></td></tr>
+        <tr><td class="nm"><b>Toplam</b></td>${units.map((u) => `<td class="n"><b>${cell(rc.totals[u])}</b></td>`).join('')}<td class="n"><b>${money(rc.totals.total)}</b></td></tr>
+      </table>`;
+  return `
+    <div class="receipt ${narrow ? 'w58' : ''}">
+      <div class="center">
+        <div style="font-size:17px;font-weight:800">${esc(c.name)}</div>
+        ${c.branch ? `<div style="font-weight:700">${esc(c.branch)}</div>` : ''}
+        ${c.phone ? `<div class="small" style="font-weight:700">TEL : ${esc(c.phone)}</div>` : ''}
+      </div>
+      <hr>
+      <div class="ttl">${esc(rc.title)}</div>
+      <div class="cu"><b>${esc(rc.customer.name)}</b></div>
+      <div>Tarih: ${range} · ${rc.sales.length} fiş</div>
+      <hr class="d">
+      ${rc.products.length ? rows : '<div class="center" style="padding:6px 0">Bu tarih aralığında satış yok</div>'}
+      ${narrow && rc.products.length ? `<hr class="d"><div><b>Toplam: ${units.filter((u) => rc.totals[u]).map((u) => `${qty(rc.totals[u])} ${u}`).join('  ')}</b></div>` : ''}
+      <hr class="d">
+      <div class="tt">
+        <div class="r"><span>Tutar :</span><b>${money(rc.totals.total)}</b></div>
+        ${rc.discount ? `<div class="r"><span>İskonto :</span><b>${money(rc.discount)}</b></div>` : ''}
+        <div class="r"><span><b>Net Satış :</b></span><b>${money(rc.net)}</b></div>
+      </div>
+      ${rc.sales.length ? `<hr class="d"><div><b>Fişler</b></div>${rc.sales.map((x) => `<div class="bl"><div class="r"><span>${esc(x.doc_no)}  ${dmy(x.date)}</span><span>${money(x.total)}</span></div></div>`).join('')}` : ''}
+      <hr>
+      ${rc.printedAt ? `<div class="center small">Yazdırma: ${dmy(rc.printedAt)} ${String(rc.printedAt).slice(11, 16)}</div>` : ''}
+      ${rc.options.footer ? `<div class="ft">${esc(rc.options.footer)}</div>` : ''}
+    </div>`;
+}
+
 export function receiptHtml(rc) {
+  if (rc.type === 'creport') return reportHtml(rc);
   const c = rc.company;
   const narrow = rc.options.paperWidth === 58;
   const showKdv = rc.options.showKdv;

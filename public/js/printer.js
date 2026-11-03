@@ -14,6 +14,21 @@ export const caps = {
   bluefy: isIOS && !navigator.bluetooth,
 };
 
+// ---------- Belge adresleri (satış/tahsilat fişi veya müşteri satış raporu) ----------
+function docPath(rc, kind) {
+  const w = `width=${rc.options.paperWidth}`;
+  if (rc.type === 'creport') {
+    const q = `customer_id=${rc.customer.id}&from=${rc.from}&to=${rc.to}&${w}`;
+    return { pdf: `/reports/customer.pdf?${q}`, escpos: `/reports/customer/escpos?${q}`, link: `/reports/customer/print-link?${q}` }[kind];
+  }
+  return {
+    pdf: `/receipts/${rc.type}/${rc.id}.pdf?${w}`,
+    escpos: `/receipts/${rc.type}/${rc.id}/escpos?${w}`,
+    link: `/receipts/${rc.type}/${rc.id}/print-link`,
+  }[kind];
+}
+const fileName = (rc) => `${rc.docNo || 'fis'}.pdf`;
+
 // ---------- iPhone: Bluefy ile yazdırma ----------
 const BLUEFY_STORE = 'https://apps.apple.com/app/id1492822055';
 
@@ -27,7 +42,7 @@ function printPageUrl(link) {
 /** Fiş açılırken bağlantıyı önceden hazırla; böylece butona basınca Bluefy beklemeden açılır */
 export function prepareBluefy(rc) {
   if (!caps.bluefy || rc._bluefy) return;
-  rc._bluefy = api('POST', `/receipts/${rc.type}/${rc.id}/print-link`).then((link) => {
+  rc._bluefy = api('POST', docPath(rc, 'link')).then((link) => {
     rc._bluefyUrl = `bluefy://open?url=${printPageUrl(link)}`;
     return rc._bluefyUrl;
   });
@@ -57,7 +72,7 @@ export async function printBluefy(rc) {
 }
 
 const pdfUrl = (rc, download) =>
-  `/api/receipts/${rc.type}/${rc.id}.pdf?token=${encodeURIComponent(state.token)}${download ? '&download=1' : ''}`;
+  `/api${docPath(rc, 'pdf')}&token=${encodeURIComponent(state.token)}${download ? '&download=1' : ''}`;
 
 /** Sistem yazdırma penceresi (Android'de "ESC POS Print Service", iOS'ta AirPrint vb.) */
 export function printSystem(rc) {
@@ -70,7 +85,7 @@ export function printSystem(rc) {
 }
 
 async function pdfBlobUrl(rc) {
-  const buf = await api('GET', `/receipts/${rc.type}/${rc.id}.pdf`);
+  const buf = await preparePdf(rc);
   return URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
 }
 
@@ -91,7 +106,7 @@ export async function openPdf(rc) {
 export async function downloadPdf(rc) {
   const a = document.createElement('a');
   a.href = isDemo() ? await pdfBlobUrl(rc) : pdfUrl(rc, true);
-  a.download = `${rc.docNo || 'fis'}.pdf`;
+  a.download = fileName(rc);
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -101,14 +116,14 @@ export async function downloadPdf(rc) {
 /** Fiş açılınca PDF'i arka planda hazırla; "Paylaş" basılınca beklemeden açılsın */
 export function preparePdf(rc) {
   if (rc._pdf) return rc._pdf;
-  rc._pdf = api('GET', `/receipts/${rc.type}/${rc.id}.pdf`);
+  rc._pdf = api('GET', docPath(rc, 'pdf'));
   rc._pdf.catch(() => { rc._pdf = null; });
   return rc._pdf;
 }
 
 export async function sharePdf(rc) {
   const buf = await preparePdf(rc);
-  const file = new File([buf], `${rc.docNo || 'fis'}.pdf`, { type: 'application/pdf' });
+  const file = new File([buf], fileName(rc), { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: `${rc.company.name} - ${rc.docNo}` });
@@ -121,7 +136,7 @@ export async function sharePdf(rc) {
 }
 
 async function escposBytes(rc) {
-  const buf = await api('GET', `/receipts/${rc.type}/${rc.id}/escpos?width=${rc.options.paperWidth}`);
+  const buf = await api('GET', docPath(rc, 'escpos'));
   return new Uint8Array(buf);
 }
 

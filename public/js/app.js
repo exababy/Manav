@@ -1489,6 +1489,11 @@ async function customerReport(customerId, from, to, onChange) {
         ${r.products.length ? `<tfoot><tr style="font-weight:800"><td>Toplam</td><td class="n">${cell(r.totals.KG)}</td><td class="n">${cell(r.totals.KASA)}</td><td class="n">${cell(r.totals.ADET)}</td><td class="n">${money(r.totals.total)}</td></tr></tfoot>` : ''}
       </table></div></div>
       ${r.discount ? `<div class="totals"><div class="r"><span>İskonto</span><b>-${money(r.discount)}</b></div><div class="r g"><span>Net Satış</span><span>${tl(r.net)}</span></div></div>` : ''}
+      <div class="page-title" style="font-size:16px;margin-top:14px">Yazdır / Paylaş
+        <div class="actions"><button class="btn sm outline" data-preview>👁️ Fiş görünümü</button></div>
+      </div>
+      <div class="receipt-wrap hidden" data-prev>${receiptHtml(r)}</div>
+      <div class="receipt-actions" style="margin-top:6px">${printButtons()}</div>
       ${r.sales.length ? `<div class="page-title" style="font-size:16px;margin-top:14px">Fişler</div>
       <div class="list" data-sales>${r.sales.map((x) => `
         <button class="li" data-id="${x.id}">
@@ -1505,6 +1510,17 @@ async function customerReport(customerId, from, to, onChange) {
       if (b) showReceipt('sale', Number(b.dataset.id), { onCancel: () => { s.close(); onChange && onChange(); } });
     };
   }
+  // Yazdırma: satış fişiyle aynı seçenekler (Yazdır, PDF, Paylaş, RawBT, Bluetooth, Bluefy)
+  prepareBluefy(r);
+  preparePdf(r);
+  $('[data-preview]', s.el).onclick = () => $('[data-prev]', s.el).classList.toggle('hidden');
+  $('.receipt-actions', s.el).onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    await busy(b, async () => {
+      try { await handlePrintAction(b.dataset.act, r); } catch (err) { handleErr(err); }
+    });
+  };
 }
 
 // =====================================================================

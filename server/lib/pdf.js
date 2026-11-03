@@ -172,8 +172,9 @@ function layout(doc, r, draw) {
     y += 12;
 
     // ---- Toplamlar ----
-    const labelX = M + IW * 0.3;
-    const labelW = IW * 0.38;
+    // 58 mm'de tutar sütunu geniş olsun (büyük tutarlar alt satıra kaymasın)
+    const labelX = narrow ? M : M + IW * 0.3;
+    const labelW = narrow ? IW * 0.52 : IW * 0.38;
     const valX = labelX + labelW;
     const valW = IW - (valX - M);
     const totRow = (label, val, bold) => {
@@ -231,6 +232,118 @@ function layout(doc, r, draw) {
   return y;
 }
 
+const dmy = (d) => String(d || '').slice(0, 10).split('-').reverse().join('.');
+
+/** Müşteri satış raporu (termal fiş görünümünde). draw=false ise yüksekliği hesaplar. */
+function layoutReport(doc, r, draw) {
+  const W = doc.page.width;
+  const M = 8;
+  const IW = W - M * 2;
+  const narrow = r.options.paperWidth === 58;
+  let y = M + 2;
+  const text = (str, x, yy, opts = {}) => { if (draw) doc.text(str, x, yy, { lineBreak: false, ...opts }); };
+  const line = (yy, dash = false) => {
+    if (!draw) return;
+    doc.save().lineWidth(0.5);
+    if (dash) doc.dash(2, { space: 2 });
+    doc.moveTo(M, yy).lineTo(W - M, yy).stroke();
+    doc.restore();
+  };
+  const para = (str, font, size, opts = {}) => {
+    doc.font(font).fontSize(size);
+    const h = doc.heightOfString(str, { width: IW, ...opts });
+    if (draw) doc.text(str, M, y, { width: IW, ...opts });
+    y += h;
+  };
+  const c = r.company;
+  para(c.name || '', 'B', 13, { align: 'center' });
+  if (c.branch) para(c.branch, 'B', 9, { align: 'center' });
+  if (c.phone) para(`TEL : ${c.phone}`, 'B', 7, { align: 'center' });
+  y += 4; line(y); y += 6;
+  para(r.title, 'B', 10, { align: 'center' });
+  y += 4;
+  para(r.customer.name || '', 'B', 11);
+  y += 2;
+  para(`Tarih: ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}   ·   ${r.sales.length} fiş`, 'R', 8);
+  y += 6; line(y, true); y += 4;
+
+  const fs = 7.2;
+  const rowH = fs + 3.2;
+  const units = ['KG', 'KASA', 'ADET'];
+  const cell = (v) => (v ? fmtQty(v) : '');
+  if (narrow) {
+    for (const p of r.products) {
+      doc.font('R').fontSize(fs);
+      text(fit(doc, p.name, IW * 0.62), M, y);
+      text(fmtMoney(p.total), M, y, { width: IW, align: 'right' });
+      y += rowH;
+      const q = units.filter((u) => p[u]).map((u) => `${fmtQty(p[u])} ${u}`).join('  ');
+      text(`  ${q}`, M, y);
+      y += rowH + 1;
+    }
+  } else {
+    const cols = { name: 0.38, KG: 0.15, KASA: 0.12, ADET: 0.12, total: 0.23 };
+    const xs = {};
+    let x = M;
+    for (const [k, f] of Object.entries(cols)) { xs[k] = { x, w: IW * f }; x += IW * f; }
+    doc.font('B').fontSize(6.8);
+    text('Ürün', xs.name.x, y);
+    for (const u of units) text(u, xs[u].x, y, { width: xs[u].w - 2, align: 'right' });
+    text('Tutar', xs.total.x, y, { width: xs.total.w, align: 'right' });
+    y += rowH;
+    for (const p of r.products) {
+      doc.font('R').fontSize(fs);
+      text(fit(doc, p.name, xs.name.w - 2), xs.name.x, y);
+      for (const u of units) text(cell(p[u]), xs[u].x, y, { width: xs[u].w - 2, align: 'right' });
+      text(fmtMoney(p.total), xs.total.x, y, { width: xs.total.w, align: 'right' });
+      y += rowH;
+    }
+    y += 2; line(y, true); y += 4;
+    doc.font('B').fontSize(fs);
+    text('Toplam', xs.name.x, y);
+    for (const u of units) text(cell(r.totals[u]), xs[u].x, y, { width: xs[u].w - 2, align: 'right' });
+    text(fmtMoney(r.totals.total), xs.total.x, y, { width: xs.total.w, align: 'right' });
+    y += rowH;
+  }
+  if (!r.products.length) para('Bu tarih aralığında satış yok.', 'R', 8, { align: 'center' });
+  y += 2; line(y, true); y += 8;
+
+  const totRow = (label, val, bold) => {
+    doc.font(bold ? 'B' : 'R').fontSize(9);
+    const lx = narrow ? M : M + IW * 0.3;
+    const vx = narrow ? M + IW * 0.45 : M + IW * 0.68;
+    text(`${label} :`, lx, y, { width: vx - lx });
+    doc.font('B').fontSize(9);
+    text(fmtMoney(val), vx, y, { width: W - M - vx, align: 'right' });
+    y += 15;
+  };
+  if (narrow) {
+    const q = units.filter((u) => r.totals[u]).map((u) => `${fmtQty(r.totals[u])} ${u}`).join('  ');
+    if (q) para(`Toplam: ${q}`, 'B', 8);
+    y += 4;
+  }
+  totRow('Tutar', r.totals.total);
+  if (r.discount) totRow('İskonto', r.discount);
+  totRow('Net Satış', r.net, true);
+
+  if (r.sales.length) {
+    y += 2; line(y, true); y += 5;
+    para('Fişler', 'B', 8);
+    y += 2;
+    for (const s of r.sales) {
+      doc.font('R').fontSize(7);
+      text(`${s.doc_no}  ${dmy(s.date)}`, M, y);
+      text(fmtMoney(s.total), M, y, { width: IW, align: 'right' });
+      y += 9.5;
+    }
+  }
+  y += 6; line(y); y += 6;
+  if (r.printedAt) para(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`, 'R', 7, { align: 'center' });
+  if (r.options.footer) para(r.options.footer, 'R', 9, { align: 'center' });
+  y += M + 6;
+  return y;
+}
+
 /**
  * Fiş modelinden PDF üretir. Parçaları (Uint8Array) döndürür.
  * Sunucu ve tarayıcı (GitHub Pages demo) aynı kodu kullanır.
@@ -238,9 +351,10 @@ function layout(doc, r, draw) {
 function renderPdf(PDFDocument, fonts, r) {
   const width = (r.options.paperWidth === 58 ? 58 : 80) * MM;
   const measure = newDoc(PDFDocument, fonts, width, 2000);
-  const height = Math.ceil(layout(measure, r, false));
+  const draw = r.type === 'creport' ? layoutReport : layout;
+  const height = Math.ceil(draw(measure, r, false));
   const doc = newDoc(PDFDocument, fonts, width, Math.max(height, 120));
-  layout(doc, r, true);
+  draw(doc, r, true);
   return new Promise((resolve, reject) => {
     const chunks = [];
     doc.on('data', (c) => chunks.push(c));

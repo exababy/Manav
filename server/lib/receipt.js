@@ -110,4 +110,4 @@ async function buildPaymentReceipt(db, id) {
   };
 }
 
-module.exports = { buildSaleReceipt, buildPaymentReceipt, PAY_LABEL, METHOD_LABEL };
+module.exports = { buildSaleReceipt, buildPaymentReceipt, companyFrom, optionsFrom, PAY_LABEL, METHOD_LABEL };

@@ -24,4 +24,23 @@ function pivotByUnit(items) {
   return { products, totals };
 }
 
-module.exports = { pivotByUnit };
+/**
+ * Müşteri satış raporunu yazdırılabilir belgeye çevirir (PDF / ESC/POS / ekran ortak modeli).
+ * base: { customer, from, to, products, totals, discount, net, sales }
+ * s: ayarlar
+ */
+function reportDoc(base, s, printedAt) {
+  const { companyFrom, optionsFrom } = require('./receipt');
+  return {
+    ...base,
+    type: 'creport',
+    id: base.customer.id,
+    title: 'MÜŞTERİ SATIŞ RAPORU',
+    docNo: `Rapor-${base.from}_${base.to}`, // dosya adı (ASCII)
+    company: companyFrom(s),
+    options: optionsFrom(s),
+    printedAt,
+  };
+}
+
+module.exports = { pivotByUnit, reportDoc };

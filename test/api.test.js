@@ -171,6 +171,25 @@ test('satış, tahsilat, bakiye ve fiş çıktıları', async () => {
     assert.strictEqual(cr.sales.length, 1);
     assert.strictEqual(cr.products.find((p) => p.name === 'Mandalina İzmir').KG, 3.51);
     assert.strictEqual(cr.totals.KG, 3.51);
+    // Rapor yazdırma çıktıları
+    assert.strictEqual(cr.type, 'creport');
+    assert.strictEqual(cr.company.name, 'YNS TARIM');
+    for (const w of ['80', '58']) {
+      const rp = await call('GET', `/reports/customer.pdf?customer_id=${cid}&width=${w}`);
+      assert.strictEqual(rp.status, 200);
+      assert.strictEqual(rp.data.slice(0, 4).toString(), '%PDF');
+      const re = await call('GET', `/reports/customer/escpos?customer_id=${cid}&width=${w}`);
+      assert.strictEqual(re.data[0], 0x1b);
+    }
+    fs.writeFileSync(path.join(tmp, 'report.pdf'), (await call('GET', `/reports/customer.pdf?customer_id=${cid}`)).data);
+    const rlink = (await call('POST', `/reports/customer/print-link?customer_id=${cid}`)).data;
+    const keep = token;
+    token = null;
+    const rprint = await call('GET', `/print/${rlink.token}`);
+    token = keep;
+    assert.strictEqual(rprint.status, 200);
+    assert.strictEqual(rprint.data.receipt.type, 'creport');
+    assert.strictEqual(rprint.data.receipt.totals.KG, 3.51);
   } finally {
     server.close();
     await db.close();
