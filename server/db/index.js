@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('../config');
 const { schema } = require('./schema');
+const { instrument } = require('../lib/timing');
 
 function createSqlite() {
   const Database = require('better-sqlite3');
@@ -80,7 +81,7 @@ function createMysql() {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      const out = await fn(wrap(conn));
+      const out = await fn(instrument(wrap(conn)));
       await conn.commit();
       return out;
     } catch (e) {
@@ -105,6 +106,7 @@ async function createDb() {
   }
   const db = config.dbClient === 'mysql' ? createMysql() : createSqlite();
   for (const stmt of schema(db.dialect)) await db.exec(stmt);
+  instrument(db);
   return db;
 }
 

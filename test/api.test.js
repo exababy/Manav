@@ -219,6 +219,18 @@ test('son satılan ürün tarihi', async () => {
     assert.strictEqual(pr[id('Sıra A')].last_sold.slice(0, 10), '2026-03-01');
     assert.strictEqual(pr[id('Sıra C')].last_sold.slice(0, 10), '2026-03-05');
     assert.strictEqual(pr[id('Sıra B')].last_sold, undefined);
+    // Önbellek: yeni satış ve iptal sonrası güncellenmeli
+    const other = (await call('POST', '/customers', { name: 'Sıralama Test 2' }, t)).id;
+    const sb = await call('POST', '/sales', { customer_id: cid, date: '2026-03-10', items: [{ product_id: id('Sıra B'), unit: 'KG', qty: 1, price: 7.5 }] }, t);
+    let p2 = await call('GET', `/prices?customer_id=${other}`, undefined, t);
+    assert.strictEqual(p2[id('Sıra B')].last_sold.slice(0, 10), '2026-03-10');
+    assert.deepStrictEqual([p2[id('Sıra B')].KG.price, p2[id('Sıra B')].KG.source], [7.5, 'last']);
+    await call('POST', `/sales/${sb.id}/cancel`, undefined, t);
+    p2 = await call('GET', `/prices?customer_id=${other}`, undefined, t);
+    assert.strictEqual(p2[id('Sıra B')].last_sold, undefined);
+    assert.strictEqual(p2[id('Sıra B')].KG.source, 'default');
+    // Ayarlar listesinde iç anahtar görünmez
+    assert.strictEqual((await call('GET', '/settings', undefined, t)).data_version, undefined);
   } finally {
     server.close();
     await db.close();

@@ -7,6 +7,7 @@ const { createDb } = require('./db');
 const { seed } = require('./db/seed');
 const api = require('./routes/api');
 const { createAssetServer } = require('./lib/assets');
+const timing = require('./lib/timing');
 
 async function createApp() {
   const db = await createDb();
@@ -18,7 +19,7 @@ async function createApp() {
   app.use(express.json({ limit: '6mb' }));
 
   // API yanıtları hiçbir yerde (Cloudflare dahil) önbelleğe alınmasın: veriler her zaman güncel
-  app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }, api(db, secret));
+  app.use('/api', timing.middleware, (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }, api(db, secret));
 
   fs.mkdirSync(config.uploadsDir, { recursive: true });
   app.use('/uploads', express.static(config.uploadsDir, { maxAge: '30d' }));

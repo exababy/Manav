@@ -376,6 +376,18 @@ module.exports = function api(db, secret) {
    *  2) yoksa herhangi bir müşteriye en son satılan fiyat
    *  3) yoksa ürün kartındaki fiyat
    */
+  // Satış verisi sürümü: satış eklenince/düzenlenince/iptal edilince değişir.
+  // Veritabanında tutulur; Plesk birden fazla uygulama işlemi çalıştırsa da önbellekler tutarlı kalır.
+  let historyCache = { ver: null, global: [], lastSold: [] };
+  async function dataVersion() {
+    const r = await db.get("SELECT svalue FROM settings WHERE skey = 'data_version'");
+    return r ? r.svalue : '';
+  }
+  async function bumpDataVersion(t) {
+    await t.run("DELETE FROM settings WHERE skey = 'data_version'");
+    await t.run("INSERT INTO settings (skey, svalue) VALUES ('data_version', ?)", [`${Date.now()}-${Math.random().toString(36).slice(2, 10)}`]);
+  }
+
   r.get('/prices', h(async (req, res) => {
     const cid = Number(req.query.customer_id) || 0;
     const products = await db.all('SELECT id, price_kg, price_kasa, price_adet FROM products WHERE active = 1');
@@ -391,8 +403,20 @@ module.exports = function api(db, secret) {
           )`,
       whereCustomer ? [cid, cid] : [],
     );
-    const mine = cid ? await lastFor(true) : [];
-    const global = await lastFor(false);
+    // Tüm müşterilerin fiyat geçmişi ve son satış tarihleri bütün satışları taradığı için
+    // önbellekte tutulur; satış eklenince/düzenlenince/iptal edilince yeniden hesaplanır.
+    const [mine, ver] = await Promise.all([cid ? lastFor(true) : [], dataVersion()]);
+    if (historyCache.ver !== ver) {
+      const [global, lastSold] = await Promise.all([
+        lastFor(false),
+        db.all(
+          `SELECT si.product_id, MAX(s.date) AS last_sold
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+            WHERE s.cancelled = 0 GROUP BY si.product_id`),
+      ]);
+      historyCache = { ver, global, lastSold };
+    }
+    const { global, lastSold } = historyCache;
     const out = {};
     for (const p of products) {
       out[p.id] = {};
@@ -405,10 +429,6 @@ module.exports = function api(db, secret) {
       if (out[row.product_id] && out[row.product_id][row.unit]) out[row.product_id][row.unit] = { price: Number(row.price), source: 'customer', date: row.date };
     }
     // Ürünün (herhangi bir müşteriye) en son satıldığı tarih: satış ekranında sıralama için
-    const lastSold = await db.all(
-      `SELECT si.product_id, MAX(s.date) AS last_sold
-         FROM sale_items si JOIN sales s ON s.id = si.sale_id
-        WHERE s.cancelled = 0 GROUP BY si.product_id`);
     for (const row of lastSold) if (out[row.product_id]) out[row.product_id].last_sold = row.last_sold;
     res.json(out);
   }));
@@ -511,6 +531,7 @@ module.exports = function api(db, secret) {
       const docNo = `${s.doc_prefix || 'A'}${pad(id, 7)}`;
       await t.run('UPDATE sales SET doc_no = ? WHERE id = ?', [docNo, id]);
       await insertItems(t, id, items);
+      await bumpDataVersion(t);
       if (paid > 0) {
         await insertSalePayment(t, {
           customerId, userId: req.user.id, saleId: id, date, paid, method: paymentType,
@@ -541,6 +562,7 @@ module.exports = function api(db, secret) {
       );
       await t.run('DELETE FROM sale_items WHERE sale_id = ?', [id]);
       await insertItems(t, id, items);
+      await bumpDataVersion(t);
 
       // Fişe bağlı ödeme kaydını güncelle / oluştur / iptal et
       const pay = await t.get('SELECT id FROM payments WHERE sale_id = ? AND cancelled = 0 ORDER BY id LIMIT 1', [id]);
@@ -567,6 +589,7 @@ module.exports = function api(db, secret) {
       if (!s) throw new HttpError(404, 'Satış bulunamadı');
       await t.run('UPDATE sales SET cancelled = 1 WHERE id = ?', [id]);
       await t.run('UPDATE payments SET cancelled = 1 WHERE sale_id = ?', [id]);
+      await bumpDataVersion(t);
     });
     res.json({ ok: true });
   }));

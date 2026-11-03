@@ -19,7 +19,7 @@ const DEFAULTS = {
 };
 
 // Sadece sunucu tarafında kalan anahtarlar
-const PRIVATE = new Set(['app_secret']);
+const PRIVATE = new Set(['app_secret', 'data_version']);
 
 async function getAll(db) {
   const rows = await db.all('SELECT skey, svalue FROM settings');

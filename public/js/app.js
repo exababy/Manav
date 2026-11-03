@@ -1571,6 +1571,12 @@ async function viewSettings() {
         <div style="height:10px"></div>
         <button class="btn outline block" data-pin>Şifreyi Değiştir</button>
       </div>
+      ${isDemo() ? '' : `<div class="card">
+        <h3>Hız Testi</h3>
+        <p class="small muted" style="margin-top:0">Ekranların neden beklediğini ölçer: internet/Cloudflare yolu mu, sunucu mu, veritabanı mı?</p>
+        <button class="btn outline block" data-speed>⏱️ Hız Testini Başlat</button>
+        <div data-speed-out></div>
+      </div>`}
       <div class="card">
         <h3>Uygulamayı Telefona Yükle</h3>
         <p class="small" style="margin:0"><b>Android (Chrome):</b> Menü ⋮ → "Ana ekrana ekle / Uygulamayı yükle".<br><b>iPhone (Safari):</b> Paylaş □↑ → "Ana Ekrana Ekle".</p>
@@ -1580,6 +1586,8 @@ async function viewSettings() {
     </div>`;
   bindTopbar(() => viewSettings());
   $('[data-logout2]').onclick = () => logout();
+  const sp = $('[data-speed]');
+  if (sp) sp.onclick = (e) => busy(e.currentTarget, () => speedTest($('[data-speed-out]')));
   const reset = $('[data-reset-demo]');
   if (reset) {
     reset.onclick = async () => {
@@ -1669,6 +1677,60 @@ async function viewSettings() {
     drawUsers().catch(handleErr);
     $('[data-new-user]').onclick = () => editUser(null, drawUsers);
   }
+}
+
+/**
+ * Hız testi: her isteği 3 kez çalıştırır, ortanca süreyi alır.
+ * Toplam = telefondan ölçülen süre; Sunucu/Veritabanı = sunucunun Server-Timing başlığı.
+ * Fark (toplam - sunucu) internet + Cloudflare yolunda geçen süredir.
+ */
+async function speedTest(out) {
+  const today = ymd();
+  const tests = [
+    ['Dosya (veritabanısız)', `/manifest.webmanifest?t=${Date.now()}`, false],
+    ['Ayarlar', '/api/settings', true],
+    ['Müşteriler', '/api/customers', true],
+    ['Ürünler', '/api/products', true],
+    ['Fiyatlar', `/api/prices?customer_id=${state.customerId || 0}`, true],
+    ['Ana sayfa özeti', `/api/reports/summary?from=${today}&to=${today}`, true],
+    ['Günün fişleri', `/api/sales?from=${today}&to=${today}`, true],
+  ];
+  const median = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const rows = [];
+  out.innerHTML = '<div class="spinner"></div>';
+  for (const [label, url, auth] of tests) {
+    const tot = []; const app = []; const dbt = []; let q = 0;
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      const res = await fetch(url, { cache: 'no-store', headers: auth ? { authorization: `Bearer ${state.token}` } : {} });
+      await res.arrayBuffer();
+      tot.push(performance.now() - t0);
+      const st = res.headers.get('server-timing') || '';
+      const a = /app;dur=([\d.]+)/.exec(st);
+      const d = /db;dur=([\d.]+);desc="(\d+)"/.exec(st);
+      app.push(a ? Number(a[1]) : 0);
+      dbt.push(d ? Number(d[1]) : 0);
+      if (d) q = Number(d[2]);
+    }
+    rows.push({ label, total: median(tot), app: median(app), db: median(dbt), q, auth });
+  }
+  const api = rows.filter((r) => r.auth);
+  const avg = (k) => api.reduce((x, r) => x + r[k], 0) / api.length;
+  const net = avg('total') - avg('app');
+  const ms = (v) => `${Math.round(v)} ms`;
+  let verdict;
+  if (avg('db') > 300) verdict = '🐢 <b>Veritabanı yavaş.</b> Sorgular uzun sürüyor; MySQL sunucusunun yükü veya ayarları kontrol edilmeli.';
+  else if (avg('app') - avg('db') > 300) verdict = '🐢 <b>Sunucu (Node/Plesk) yavaş.</b> Veritabanı hızlı ama uygulama işlemi uzun sürüyor; sunucunun işlemci yükü kontrol edilmeli.';
+  else if (net > 400) verdict = '🌐 <b>Gecikme internet / Cloudflare yolunda.</b> Sunucu ve veritabanı hızlı; zaman telefon ile sunucu arasında geçiyor.';
+  else verdict = '✅ Sunucu ve bağlantı hızlı görünüyor.';
+  out.innerHTML = `
+    <div class="tbl-wrap" style="margin-top:10px"><table class="tbl">
+      <thead><tr><th>İstek</th><th class="n">Toplam</th><th class="n">Sunucu</th><th class="n">Veritabanı</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td>${esc(r.label)}</td><td class="n"><b>${ms(r.total)}</b></td><td class="n">${r.auth ? ms(r.app) : '-'}</td><td class="n">${r.auth ? `${ms(r.db)} <span class="muted small">(${r.q})</span>` : '-'}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <p class="small" style="margin-bottom:0">${verdict}<br>
+      <span class="muted">Ortalama: toplam ${ms(avg('total'))} = sunucu ${ms(avg('app'))} (veritabanı ${ms(avg('db'))}) + internet/Cloudflare ${ms(net)}</span></p>
+    <p class="small muted" style="margin-bottom:0">Bu ekranın görüntüsünü gönderirseniz sebebi kesinleştirebiliriz.</p>`;
 }
 
 function editUser(u, onSaved) {
