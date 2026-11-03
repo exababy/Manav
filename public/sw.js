@@ -1,45 +1,47 @@
-// Uygulama kabuğunu önbelleğe alır; API istekleri her zaman ağdan gelir.
-const CACHE = 'yns-v2';
-const SHELL = [
-  './', 'index.html', 'css/app.css',
-  'js/app.js', 'js/core.js', 'js/receipt.js', 'js/printer.js',
-  'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
-];
+// Uygulama önbelleği. Sunucu, CACHE adına dosyaların sürüm kodunu yazar;
+// sürüm değişince yeni service worker kurulur ve eski önbellek silinir.
+const CACHE = 'yns-dev';
+const IMAGES = 'yns-img'; // ürün resimleri sürümden bağımsız saklanır
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.add(new Request('./', { cache: 'reload' }))).catch(() => {}).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== IMAGES).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
+
+async function cacheFirst(req, name) {
+  const c = await caches.open(name);
+  const hit = await c.match(req);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) c.put(req, res.clone());
+  return res;
+}
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/api/')) return;
 
-  if (url.pathname.startsWith('/uploads/')) {
-    // Ürün resimleri: önce önbellek
-    e.respondWith(caches.open(CACHE).then(async (c) => {
-      const hit = await c.match(e.request);
-      if (hit) return hit;
-      const res = await fetch(e.request);
-      if (res.ok) c.put(e.request, res.clone());
-      return res;
-    }));
-    return;
-  }
+  // Ürün resimleri (dosya adları benzersiz) ve sürümlü dosyalar (?v=...) asla değişmez: önce önbellek
+  if (url.pathname.includes('/uploads/')) return e.respondWith(cacheFirst(e.request, IMAGES));
+  if (url.searchParams.has('v')) return e.respondWith(cacheFirst(e.request, CACHE));
 
-  // Uygulama dosyaları: önce ağ, çevrimdışıysa önbellek
+  // Sayfa ve diğer dosyalar: önce ağ (tarayıcı önbelleğini atlayarak), çevrimdışıysa önbellek
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' })
       .then((res) => {
-        if (res.ok) caches.open(CACHE).then((c) => c.put(e.request, res.clone()));
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
         return res;
       })
-      .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))),
+      .catch(() => caches.match(e.request).then((r) => r || caches.match('./'))),
   );
 });
