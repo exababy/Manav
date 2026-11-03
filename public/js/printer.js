@@ -98,8 +98,16 @@ export async function downloadPdf(rc) {
 }
 
 /** PDF'i WhatsApp, e-posta veya yazıcı uygulamasına paylaş */
+/** Fiş açılınca PDF'i arka planda hazırla; "Paylaş" basılınca beklemeden açılsın */
+export function preparePdf(rc) {
+  if (rc._pdf) return rc._pdf;
+  rc._pdf = api('GET', `/receipts/${rc.type}/${rc.id}.pdf`);
+  rc._pdf.catch(() => { rc._pdf = null; });
+  return rc._pdf;
+}
+
 export async function sharePdf(rc) {
-  const buf = await api('GET', `/receipts/${rc.type}/${rc.id}.pdf`);
+  const buf = await preparePdf(rc);
   const file = new File([buf], `${rc.docNo || 'fis'}.pdf`, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {

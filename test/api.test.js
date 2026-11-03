@@ -224,3 +224,13 @@ test('son satılan ürün tarihi', async () => {
     await db.close();
   }
 });
+
+test('dosya sürümleme (?v=)', () => {
+  const { versionHtml, versionJs, versionSw } = require('../server/lib/assets');
+  assert.strictEqual(versionHtml('<script type="module" src="js/app.js"></script><link href="css/app.css">', 'abc'),
+    '<script type="module" src="js/app.js?v=abc"></script><link href="css/app.css?v=abc">');
+  assert.strictEqual(versionHtml('<script src="js/app.js?v=old"></script>', 'new'), '<script src="js/app.js?v=new"></script>');
+  assert.strictEqual(versionHtml('<link rel="manifest" href="manifest.webmanifest">', 'x'), '<link rel="manifest" href="manifest.webmanifest">');
+  assert.strictEqual(versionJs("import { a } from './core.js';\nimport('./x.js');", 'abc'), "import { a } from './core.js?v=abc';\nimport('./x.js?v=abc');");
+  assert.strictEqual(versionSw("const CACHE = 'yns-dev';", 'abc'), "const CACHE = 'yns-abc';");
+});

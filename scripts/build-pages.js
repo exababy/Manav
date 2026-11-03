@@ -39,12 +39,20 @@ if (!html.includes('<!-- DEMO -->')) throw new Error('index.html içinde <!-- DE
 html = html.replace('<!-- DEMO -->', '<script src="js/demo-backend.js"></script>');
 fs.writeFileSync(indexFile, html);
 
-// Service worker: demo dosyalarını da önbelleğe al
+// Sürümleme: içerikten sürüm kodu, HTML/JS bağlantılarına ?v= (sunucudaki ile aynı kurallar)
+const { versionHtml, versionJs, versionSw, computeVersion } = require('../server/lib/assets');
+const V = computeVersion(DIST);
+for (const f of ['index.html', 'yazdir.html']) {
+  const file = path.join(DIST, f);
+  fs.writeFileSync(file, versionHtml(fs.readFileSync(file, 'utf8'), V));
+}
+for (const f of fs.readdirSync(path.join(DIST, 'js'))) {
+  if (!f.endsWith('.js') || f === 'demo-backend.js') continue;
+  const file = path.join(DIST, 'js', f);
+  fs.writeFileSync(file, versionJs(fs.readFileSync(file, 'utf8'), V));
+}
 const swFile = path.join(DIST, 'sw.js');
-let sw = fs.readFileSync(swFile, 'utf8');
-sw = sw.replace("'manifest.webmanifest',", "'manifest.webmanifest', 'js/demo-backend.js', 'vendor/pdfkit.standalone.js', 'fonts/DejaVuSans.ttf', 'fonts/DejaVuSans-Bold.ttf',");
-sw = sw.replace(/const CACHE = '([^']+)';/, `const CACHE = '$1-demo-${Date.now()}';`);
-fs.writeFileSync(swFile, sw);
+fs.writeFileSync(swFile, versionSw(fs.readFileSync(swFile, 'utf8'), V));
 
 fs.writeFileSync(path.join(DIST, '.nojekyll'), '');
 console.log('Pages demo hazır: dist/');
