@@ -17,12 +17,12 @@ Her gün işletmelere (lokanta, market, otel…) sebze/meyve satan manav için w
   ayrıca **Tahsilat** ekranı: Nakit / Havale-EFT
 - **Fiş** – örnek fiş tasarımında (firma, BelgeNo/Tarih/Saat kutusu, kalemler, Tutar,
   İskonto, Gen. Toplam, "Yalnız … TL … Krş", "Mali Değeri Yoktur", önceki/yeni bakiye)
-  - 📄 **PDF** (58 / 80 mm termal görünüm, Türkçe karakterli)
-  - 🧾 **ESC POS** – Android'de **RawBT** uygulamasına doğrudan gönderim
-  - 🖨️ **Yazdır** – sistem yazdırma (Android "ESC POS Print Service", iPhone AirPrint)
-  - 🔵 **Bluetooth** – Android Chrome'dan BLE termal yazıcıya doğrudan ESC/POS
-  - 📤 **Paylaş** – PDF'i WhatsApp / yazıcı uygulamasına gönderme
-- **Fiş düzenleme** – kayıtlı satış fişinde "✏️ Düzenle": her ürün ayrı satırda
+  - **PDF** (58 / 80 mm termal görünüm, Türkçe karakterli)
+  - **ESC POS** – Android'de **RawBT** uygulamasına doğrudan gönderim
+  - **Yazdır** – sistem yazdırma (Android "ESC POS Print Service", iPhone AirPrint)
+  - **Bluetooth** – Android Chrome'dan BLE termal yazıcıya doğrudan ESC/POS
+  - **Paylaş** – PDF'i WhatsApp / yazıcı uygulamasına gönderme
+- **Fiş düzenleme** – kayıtlı satış fişinde "Düzenle": her ürün ayrı satırda
   **Birim / Miktar / Fiyat** olarak değiştirilir, ürün eklenip çıkarılabilir; iskonto, ödeme
   şekli, not ve tarih güncellenir. Belge no ve müşteri korunur, bakiye otomatik düzelir.
   (Yönetici yetkisi gerekir)
@@ -30,9 +30,17 @@ Her gün işletmelere (lokanta, market, otel…) sebze/meyve satan manav için w
 - **Toplu ürün ekleme** – 70+ hazır sebze/meyve listesinden "Tümünü Seç → Ekle"
   veya `Ad; Birim; Fiyat` formatında liste yapıştırma
 - **Müşteri ekstre**, **günlük fişler** (tekrar yazdırma, iptal), **raporlar**
-  (ürün/müşteri bazında satış, nakit/havale tahsilat, toplam alacak)
+  (ürün/müşteri bazında satış, nakit/havale tahsilat, toplam alacak); müşteri bazındaki satış
+  raporu da fiş gibi yazdırılıp paylaşılabilir
 - **Kullanıcılar** – Yönetici / Personel (personel iptal ve ayar değiştiremez)
 - **Veritabanı** – varsayılan **SQLite**, `.env` ile **MySQL**'e geçilebilir
+- **Hız testi** – *Ayarlar* ekranında sunucu ve veritabanı yanıt süresini ölçer
+
+## Teknolojiler
+
+- Sunucu: Node.js, Express, `better-sqlite3` / `mysql2`, `pdfkit` (PDF fiş), kendi ESC/POS üreticisi
+- Arayüz: derleme gerektirmeyen ES modülleri (`public/js`), service worker, Web Bluetooth
+- Demo derlemesi: `esbuild` (yalnızca GitHub Pages sürümü için)
 
 ## Kurulum
 
@@ -61,6 +69,22 @@ MYSQL_DATABASE=yns_tarim
 
 Veritabanı ve tablolar ilk çalıştırmada otomatik oluşturulur.
 
+### Ortam değişkenleri
+
+`.env` dosyası `server/config.js` tarafından okunur; hepsi isteğe bağlıdır.
+
+| Değişken | Açıklama | Varsayılan |
+|---|---|---|
+| `PORT` | Sunucu portu | `3000` |
+| `TZ` | Fiş tarih/saatinde kullanılan saat dilimi | `Europe/Istanbul` |
+| `DB_CLIENT` | `sqlite` veya `mysql` | `sqlite` |
+| `SQLITE_FILE` | SQLite dosya yolu | `./data/manav.db` |
+| `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | MySQL bağlantısı | — |
+| `APP_SECRET` | Oturum anahtarı; boşsa otomatik üretilip veritabanına kaydedilir | boş |
+
+Veriler `data/` (SQLite) ve `uploads/` (ürün resimleri) klasörlerinde tutulur; ikisi de git'e girmez,
+yedek alırken bu klasörleri kopyalayın.
+
 ## GitHub Pages demo
 
 GitHub Pages sadece statik dosya sunduğu için Pages'te **sunucusuz demo** çalışır:
@@ -69,7 +93,7 @@ tarayıcıda üretilir. Demo şifresi **1234**. Gerçek kullanımda (ortak veri,
 telefon) uygulama Node.js sunucusunda çalıştırılmalıdır.
 
 - Yerel derleme: `npm run build:pages` → `dist/`
-- Otomatik yayın: `.github/workflows/pages.yml` (her push'ta)
+- Otomatik yayın: `.github/workflows/pages.yml` (her push'ta testleri çalıştırır, derler ve yayınlar)
 - İlk sefer: GitHub → **Settings → Pages → Source: GitHub Actions**
 
 ## Telefona yükleme
@@ -95,7 +119,7 @@ npx cap add ios && npx cap open ios
 | Android + Bluetooth yazıcı | **RawBT** uygulamasını kurun, yazıcıyı RawBT'de seçin → fişte "ESC POS (RawBT)" |
 | Android + ESC POS Print Service | Fişte "Yazdır" → yazıcıyı seçin |
 | Android Chrome + BLE yazıcı | Fişte "Bluetooth" (ilk seferde cihaz seçilir) |
-| iPhone + BLE (Bluetooth 4.0) yazıcı | App Store'dan ücretsiz **Bluefy** uygulamasını kurun → fişte **"🔵 Bluefy ile Yazdır"**. Bluefy sadece o fişin yazdırma sayfasıyla açılır; ilk seferde yazıcı seçilir, sonra hatırlanır |
+| iPhone + BLE (Bluetooth 4.0) yazıcı | App Store'dan ücretsiz **Bluefy** uygulamasını kurun → fişte **"Bluefy ile Yazdır"**. Bluefy sadece o fişin yazdırma sayfasıyla açılır; ilk seferde yazıcı seçilir, sonra hatırlanır |
 | iPhone + AirPrint/Wi-Fi yazıcı | "Yazdır" (AirPrint) veya "Paylaş" ile PDF'i yazıcı uygulamasına gönderin |
 
 > iPhone, sadece Klasik Bluetooth (SPP) kullanan yazıcılara hiçbir uygulamayla bağlanamaz (Apple kısıtlaması).
@@ -116,6 +140,11 @@ server/            Express API
   db/              SQLite/MySQL katmanı, şema, ilk veriler
   lib/             fiş modeli, PDF, ESC/POS, tutarı yazıya çevirme
   routes/api.js    tüm uç noktalar
+  index.js         uygulama girişi, statik dosyalar ve dosya sürümleme (?v=)
+  config.js        .env okuma ve ayarlar
 public/            PWA arayüz (derleme gerektirmez)
+demo/backend.js    GitHub Pages demosu için tarayıcıda çalışan API (localStorage)
+scripts/           build-pages.js: demo sürümünü dist/ klasörüne derler
 fonts/             PDF için DejaVu fontları (Türkçe karakter)
+test/              node:test ile API testleri
 ```
