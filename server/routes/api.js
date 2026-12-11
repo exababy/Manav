@@ -7,7 +7,8 @@ const settings = require('../lib/settings');
 const auth = require('../lib/auth');
 const { CATALOG } = require('../lib/catalog');
 const { buildSaleReceipt, buildPaymentReceipt } = require('../lib/receipt');
-const { pivotByUnit, reportDoc } = require('../lib/report');
+const { pivotByUnit, reportDoc, summaryDoc } = require('../lib/report');
+const { chequeFields, statusChange } = require('../lib/cheque');
 const { receiptPdf } = require('../lib/pdf-node');
 const { receiptEscpos } = require('../lib/escpos');
 const { nowStr, todayStr, round2, round3, pad, HttpError } = require('../lib/util');
@@ -15,7 +16,7 @@ const { nowStr, todayStr, round2, round3, pad, HttpError } = require('../lib/uti
 const UNITS = ['KG', 'KASA', 'ADET'];
 const PRICE_COL = { KG: 'price_kg', KASA: 'price_kasa', ADET: 'price_adet' };
 const SALE_PAY = ['veresiye', 'nakit', 'havale', 'pos'];
-const PAY_METHODS = ['nakit', 'havale', 'pos'];
+const PAY_METHODS = ['nakit', 'havale', 'pos', 'cek'];
 
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const num = (v, def = 0) => {
@@ -81,9 +82,10 @@ module.exports = function api(db, secret) {
   r.get('/print/:token', h(async (req, res) => {
     const p = auth.verifyToken(req.params.token, secret);
     if (!p || p.p !== 'print') throw new HttpError(401, 'Yazdırma bağlantısının süresi dolmuş. Fişi uygulamadan tekrar açın.');
-    const rc = p.type === 'creport'
-      ? await buildCustomerReport(Number(p.id), { from: p.from, to: p.to })
-      : await buildReceipt(p.type, Number(p.id));
+    let rc;
+    if (p.type === 'creport') rc = await buildCustomerReport(Number(p.id), { from: p.from, to: p.to });
+    else if (p.type === 'sreport') rc = await buildSummary({ from: p.from, to: p.to });
+    else rc = await buildReceipt(p.type, Number(p.id));
     res.json({ receipt: rc, escpos: escposFor(rc, await settings.getAll(db)).toString('base64') });
   }));
 
@@ -619,6 +621,7 @@ module.exports = function api(db, secret) {
     const amount = round2(num(b.amount));
     const method = PAY_METHODS.includes(b.method) ? b.method : 'nakit';
     if (!(amount > 0)) throw new HttpError(400, 'Tutar sıfırdan büyük olmalı');
+    const cheque = method === 'cek' ? chequeFields(b.cheque) : null;
     const result = await db.tx(async (t) => {
       const before = await customerBalance(t, customerId);
       const after = round2(before - amount);
@@ -631,6 +634,13 @@ module.exports = function api(db, secret) {
       );
       const docNo = `${s.payment_prefix || 'T'}${pad(id, 7)}`;
       await t.run('UPDATE payments SET doc_no = ? WHERE id = ?', [docNo, id]);
+      if (cheque) {
+        await t.run(
+          `INSERT INTO cheques (payment_id, customer_id, cheque_no, bank, branch, drawer, due_date, amount, status, note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'portfoy', ?, ?)`,
+          [id, customerId, cheque.cheque_no, cheque.bank, cheque.branch, cheque.drawer, cheque.due_date, amount, cheque.note, now],
+        );
+      }
       return { id, doc_no: docNo };
     });
     res.json(result);
@@ -640,7 +650,79 @@ module.exports = function api(db, secret) {
     const id = Number(req.params.id);
     const p = await db.get('SELECT sale_id FROM payments WHERE id = ?', [id]);
     if (!p) throw new HttpError(404, 'Tahsilat bulunamadı');
-    await db.run('UPDATE payments SET cancelled = 1 WHERE id = ?', [id]);
+    await db.tx(async (t) => {
+      await t.run('UPDATE payments SET cancelled = 1 WHERE id = ?', [id]);
+      await t.run("UPDATE cheques SET status = 'iptal', status_date = ? WHERE payment_id = ?", [todayStr(), id]);
+    });
+    res.json({ ok: true });
+  }));
+
+  // ---------- Çek takibi ----------
+  const CHEQUE_SELECT = `
+    SELECT q.*, c.name AS customer_name, p.doc_no AS payment_doc_no, p.date AS payment_date
+      FROM cheques q
+      JOIN customers c ON c.id = q.customer_id
+      JOIN payments p ON p.id = q.payment_id`;
+
+  r.get('/cheques', h(async (req, res) => {
+    const rows = await db.all(`${CHEQUE_SELECT} ORDER BY q.due_date, q.id`);
+    rows.forEach((q) => { q.amount = round2(q.amount); });
+    const today = todayStr();
+    const week = todayStr(new Date(Date.now() + 7 * 864e5));
+    const sum = (list) => ({ count: list.length, total: round2(list.reduce((a, q) => a + q.amount, 0)) });
+    const port = rows.filter((q) => q.status === 'portfoy');
+    res.json({
+      today,
+      rows,
+      summary: {
+        portfoy: sum(port),
+        overdue: sum(port.filter((q) => q.due_date < today)),
+        week: sum(port.filter((q) => q.due_date >= today && q.due_date <= week)),
+        tahsil: sum(rows.filter((q) => q.status === 'tahsil')),
+        ciro: sum(rows.filter((q) => q.status === 'ciro')),
+        karsiliksiz: sum(rows.filter((q) => q.status === 'karsiliksiz')),
+      },
+    });
+  }));
+
+  r.get('/cheques/:id', h(async (req, res) => {
+    const q = await db.get(`${CHEQUE_SELECT} WHERE q.id = ?`, [Number(req.params.id)]);
+    if (!q) throw new HttpError(404, 'Çek bulunamadı');
+    q.amount = round2(q.amount);
+    res.json(q);
+  }));
+
+  // Çek bilgilerini düzelt (no, banka, vade...)
+  r.put('/cheques/:id', adminOnly, h(async (req, res) => {
+    const id = Number(req.params.id);
+    const f = chequeFields(req.body);
+    const q = await db.get('SELECT id FROM cheques WHERE id = ?', [id]);
+    if (!q) throw new HttpError(404, 'Çek bulunamadı');
+    await db.run('UPDATE cheques SET cheque_no = ?, bank = ?, branch = ?, drawer = ?, due_date = ?, note = ? WHERE id = ?',
+      [f.cheque_no, f.bank, f.branch, f.drawer, f.due_date, f.note, id]);
+    res.json({ ok: true });
+  }));
+
+  // Durum: portföyde / tahsil edildi / ciro edildi / karşılıksız.
+  // Karşılıksız çekin tahsilatı iptal edilir (tutar müşteri borcuna geri eklenir); geri alınırsa tekrar geçerli olur.
+  r.put('/cheques/:id/status', h(async (req, res) => {
+    const id = Number(req.params.id);
+    const ch = statusChange(req.body, todayStr());
+    await db.tx(async (t) => {
+      const q = await t.get('SELECT * FROM cheques WHERE id = ?', [id]);
+      if (!q) throw new HttpError(404, 'Çek bulunamadı');
+      if (q.status === 'iptal') throw new HttpError(400, 'Tahsilatı iptal edilmiş çek değiştirilemez');
+      const bounce = ch.status === 'karsiliksiz' || q.status === 'karsiliksiz';
+      if (bounce && ch.status !== q.status && req.user.role !== 'admin') {
+        throw new HttpError(403, 'Karşılıksız işlemi için yönetici yetkisi gerekir');
+      }
+      await t.run('UPDATE cheques SET status = ?, status_date = ?, endorsed_to = ? WHERE id = ?', [ch.status, ch.date, ch.endorsed_to, id]);
+      if (ch.status === 'karsiliksiz' && q.status !== 'karsiliksiz') {
+        await t.run('UPDATE payments SET cancelled = 1 WHERE id = ?', [q.payment_id]);
+      } else if (q.status === 'karsiliksiz' && ch.status !== 'karsiliksiz') {
+        await t.run('UPDATE payments SET cancelled = 0 WHERE id = ?', [q.payment_id]);
+      }
+    });
     res.json({ ok: true });
   }));
 
@@ -694,8 +776,9 @@ module.exports = function api(db, secret) {
   }));
 
   // ---------- Raporlar ----------
-  r.get('/reports/summary', h(async (req, res) => {
-    const [from, to] = dateRange(req.query);
+  /** Raporlar sayfasının özeti (ekran + yazdırma ortak modeli) */
+  async function buildSummary(q) {
+    const [from, to] = dateRange(q);
     const sales = await db.get(
       `SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS total, COALESCE(SUM(discount), 0) AS discount
          FROM sales WHERE cancelled = 0 AND date BETWEEN ? AND ?`, [from, to]);
@@ -715,9 +798,19 @@ module.exports = function api(db, secret) {
          FROM sales s JOIN customers c ON c.id = s.customer_id
         WHERE s.cancelled = 0 AND s.date BETWEEN ? AND ?
         GROUP BY c.id, c.name ORDER BY SUM(s.total) DESC`, [from, to]);
+    // Ana sayfa uyarısı için portföydeki çekler
+    const today = todayStr();
+    const week = todayStr(new Date(Date.now() + 7 * 864e5));
+    const port = await db.all("SELECT due_date, amount FROM cheques WHERE status = 'portfoy'");
+    const csum = (list) => ({ count: list.length, total: round2(list.reduce((a, q) => a + Number(q.amount), 0)) });
+    const cheques = {
+      portfoy: csum(port),
+      overdue: csum(port.filter((q) => q.due_date < today)),
+      week: csum(port.filter((q) => q.due_date >= today && q.due_date <= week)),
+    };
     const recv = await db.all(`${CUSTOMER_SELECT} WHERE c.active = 1`);
     const receivable = round2(recv.reduce((a, c) => a + (Number(c.balance) > 0 ? Number(c.balance) : 0), 0));
-    res.json({
+    return summaryDoc({
       from: from.slice(0, 10), to: to.slice(0, 10),
       sales: { count: Number(sales.count), total: round2(sales.total), discount: round2(sales.discount) },
       byType: byType.map((x) => ({ ...x, total: round2(x.total) })),
@@ -725,7 +818,32 @@ module.exports = function api(db, secret) {
       products: products.map((x) => ({ ...x, qty: round3(x.qty), total: round2(x.total) })),
       customers: customers.map((x) => ({ ...x, total: round2(x.total) })),
       receivable,
-    });
+      cheques,
+    }, await settings.getAll(db), nowStr());
+  }
+
+  r.get('/reports/summary', h(async (req, res) => {
+    res.json(applyWidth(await buildSummary(req.query), req.query));
+  }));
+
+  r.get('/reports/summary.pdf', h(async (req, res) => {
+    const rc = applyWidth(await buildSummary(req.query), req.query);
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${rc.docNo}.pdf"`);
+    res.send(await receiptPdf(rc));
+  }));
+
+  r.get('/reports/summary/escpos', h(async (req, res) => {
+    const rc = applyWidth(await buildSummary(req.query), req.query);
+    const buf = escposFor(rc, await settings.getAll(db), req.query);
+    if (req.query.format === 'base64') return res.json({ base64: buf.toString('base64') });
+    res.set('Content-Type', 'application/octet-stream');
+    res.send(buf);
+  }));
+
+  r.post('/reports/summary/print-link', h(async (req, res) => {
+    const [from, to] = dateRange(req.query);
+    res.json({ token: auth.signToken({ p: 'print', type: 'sreport', id: 0, from: from.slice(0, 10), to: to.slice(0, 10) }, secret, 24 * 7) });
   }));
 
   // Bir müşteriye tarih aralığında satılan ürünler (KG / KASA / ADET)

@@ -54,6 +54,7 @@ function wrap(s, n) {
  */
 function receiptEscpos(r, opts = {}) {
   if (r.type === 'creport') return reportEscpos(r, opts);
+  if (r.type === 'sreport') return summaryEscpos(r, opts);
   const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
   const N = r.options.paperWidth === 58 ? 32 : 48;
   const bytes = [];
@@ -138,6 +139,14 @@ function receiptEscpos(r, opts = {}) {
     ln(lr('Tahsil Edilen :', fmtMoney(r.amount), N));
     size(1, 1);
     bold(false);
+    if (r.cheque) {
+      const q = r.cheque;
+      if (q.no) ln(lr('Çek No', q.no, N));
+      const bank = [q.bank, q.branch].filter(Boolean).join(' / ');
+      if (bank) ln(lr('Banka', bank, N));
+      if (q.drawer) ln(lr('Keşideci', q.drawer, N));
+      ln(lr('Vade', q.due, N));
+    }
   }
 
   if (r.options.showBalance) {
@@ -236,6 +245,89 @@ function reportEscpos(r, opts = {}) {
     sep();
     ln('Fişler');
     for (const s of r.sales) ln(lr(`${s.doc_no}  ${dmy(s.date)}`, fmtMoney(s.total), N));
+  }
+  sep();
+  align('center');
+  if (r.printedAt) ln(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`);
+  if (r.options.footer) ln(r.options.footer);
+  align('left');
+  const feed = Math.max(0, Math.min(10, Number(opts.feed ?? 4)));
+  for (let i = 0; i < feed; i++) raw(0x0a);
+  if (opts.cut !== false && String(opts.cut) !== '0') raw(GS, 0x56, 0x42, 0x00);
+  return typeof Buffer !== 'undefined' ? Buffer.from(bytes) : Uint8Array.from(bytes);
+}
+
+const SALE_TYPE = { veresiye: 'Veresiye', nakit: 'Peşin (nakit)', havale: 'Havale/EFT', pos: 'Kredi kartı' };
+const PAY_TYPE = { nakit: 'Nakit', havale: 'Havale/EFT', pos: 'Kredi kartı', cek: 'Çek' };
+
+/** Genel satış raporu (58mm = 32, 80mm = 48 karakter) */
+function summaryEscpos(r, opts = {}) {
+  const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
+  const N = r.options.paperWidth === 58 ? 32 : 48;
+  const bytes = [];
+  const raw = (...b) => bytes.push(...b);
+  const txt = (s) => bytes.push(...encode(s, charset));
+  const ln = (s = '') => { txt(s); raw(0x0a); };
+  const align = (a) => raw(ESC, 0x61, a === 'center' ? 1 : a === 'right' ? 2 : 0);
+  const bold = (on) => raw(ESC, 0x45, on ? 1 : 0);
+  const size = (w, h) => raw(GS, 0x21, ((w - 1) << 4) | (h - 1));
+  const sep = (ch = '-') => ln(ch.repeat(N));
+  const kv = (k, v, b) => { if (b) bold(true); ln(lr(k, v, N)); if (b) bold(false); };
+  const section = (t) => { sep(); bold(true); ln(t); bold(false); };
+
+  raw(ESC, 0x40);
+  if (charset === 'cp857') raw(ESC, 0x74, Number(opts.codepage ?? 13) & 0xff);
+  const c = r.company;
+  align('center');
+  bold(true);
+  size(2, 2);
+  for (const l of wrap(c.name || '', Math.floor(N / 2))) ln(l);
+  size(1, 1);
+  if (c.branch) ln(c.branch);
+  bold(false);
+  if (c.phone) ln(`TEL : ${c.phone}`);
+  sep('=');
+  bold(true);
+  ln(r.title);
+  bold(false);
+  ln(`Tarih: ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}`);
+  align('left');
+
+  section('SATIŞ');
+  kv('Fiş sayısı', String(r.sales.count));
+  for (const t of ['veresiye', 'nakit', 'havale', 'pos']) {
+    const x = r.byType.find((b) => b.payment_type === t);
+    if (x) kv(SALE_TYPE[t], fmtMoney(x.total));
+  }
+  if (r.sales.discount) kv('Iskonto', fmtMoney(r.sales.discount));
+  kv('Toplam Satış', fmtMoney(r.sales.total), true);
+
+  section('TAHSİLAT');
+  let payTotal = 0;
+  for (const m of ['nakit', 'havale', 'pos', 'cek']) {
+    const x = r.payments.find((p) => p.method === m);
+    if (x) { kv(PAY_TYPE[m], fmtMoney(x.total)); payTotal += x.total; }
+  }
+  kv('Toplam Tahsilat', fmtMoney(payTotal), true);
+
+  section('GÜNCEL DURUM');
+  kv('Toplam alacak', fmtMoney(r.receivable));
+  if (r.cheques && r.cheques.portfoy.count) kv(`Portföydeki çek (${r.cheques.portfoy.count})`, fmtMoney(r.cheques.portfoy.total));
+
+  if (r.products.length) {
+    section('ÜRÜN BAZINDA');
+    for (const p of r.products) {
+      const q = `${fmtQty(p.qty)} ${p.unit}`;
+      if (N >= 48) ln(padR(p.name, 24) + padL(q, 12) + padL(fmtMoney(p.total), 12));
+      else { ln(lr(p.name, fmtMoney(p.total), N)); ln(`  ${q}`); }
+    }
+  }
+  if (r.customers.length) {
+    section('MÜŞTERİ BAZINDA');
+    for (const x of r.customers) {
+      if (N >= 48) ln(padR(x.name, 28) + padL(`${x.count} fiş`, 8) + padL(fmtMoney(x.total), 12));
+      else ln(lr(`${x.name.slice(0, N - 14)} (${x.count})`, fmtMoney(x.total), N));
+    }
   }
   sep();
   align('center');

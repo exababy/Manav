@@ -9,16 +9,18 @@ const { CATALOG } = require('../server/lib/catalog');
 const { amountToWords } = require('../server/lib/words');
 const { receiptEscpos } = require('../server/lib/escpos');
 const { renderPdf } = require('../server/lib/pdf');
-const { pivotByUnit, reportDoc } = require('../server/lib/report');
+const { pivotByUnit, reportDoc, summaryDoc } = require('../server/lib/report');
+const { chequeFields, statusChange } = require('../server/lib/cheque');
+const { chequeInfo } = require('../server/lib/receipt');
 const { nowStr, todayStr, round2, round3, pad, splitDate, HttpError } = require('../server/lib/util');
 
 const KEY = 'yns_demo_db_v1';
 const UNITS = ['KG', 'KASA', 'ADET'];
 const PRICE_COL = { KG: 'price_kg', KASA: 'price_kasa', ADET: 'price_adet' };
 const SALE_PAY = ['veresiye', 'nakit', 'havale', 'pos'];
-const PAY_METHODS = ['nakit', 'havale', 'pos'];
-const PAY_LABEL = { veresiye: 'VERESİYE', nakit: 'PEŞİN', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI' };
-const METHOD_LABEL = { nakit: 'NAKİT', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI' };
+const PAY_METHODS = ['nakit', 'havale', 'pos', 'cek'];
+const PAY_LABEL = { veresiye: 'VERESİYE', nakit: 'PEŞİN', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI', cek: 'ÇEK' };
+const METHOD_LABEL = { nakit: 'NAKİT', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI', cek: 'ÇEK' };
 
 const num = (v, def = 0) => {
   if (v === '' || v === null || v === undefined) return def;
@@ -42,8 +44,8 @@ let db = null;
 
 function emptyDb() {
   return {
-    seq: { users: 0, customers: 0, products: 0, sales: 0, sale_items: 0, payments: 0 },
-    users: [], customers: [], products: [], sales: [], sale_items: [], payments: [],
+    seq: { users: 0, customers: 0, products: 0, sales: 0, sale_items: 0, payments: 0, cheques: 0 },
+    users: [], customers: [], products: [], sales: [], sale_items: [], payments: [], cheques: [],
     settings: {},
   };
 }
@@ -55,6 +57,8 @@ function load() {
   if (db) return db;
   try { db = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { db = null; }
   if (!db) { db = emptyDb(); seed(); persist(); }
+  // Eski demo verisinde çek tablosu yoksa ekle
+  if (!db.cheques) { db.cheques = []; db.seq.cheques = 0; }
   return db;
 }
 const settingsAll = () => ({ ...DEFAULTS, ...db.settings });
@@ -263,7 +267,7 @@ function buildReceipt(type, id) {
       type: 'payment', id: p.id, title: 'TAHSİLAT MAKBUZU', company: companyFrom(s), options: optionsFrom(s),
       docNo: p.doc_no, date, time, cancelled: !!p.cancelled,
       customer: { id: c.id, name: c.name, phone: c.phone }, user: u && u.name,
-      method: p.method, methodLabel: METHOD_LABEL[p.method] || p.method,
+      cheque: chequeInfo(db.cheques.find((q) => q.payment_id === p.id)), method: p.method, methodLabel: METHOD_LABEL[p.method] || p.method,
       amount: p.amount, total: p.amount, totalWords: amountToWords(p.amount),
       balanceBefore: p.balance_before, balanceAfter: p.balance_after, note: p.note || '',
     };
@@ -543,6 +547,7 @@ on('POST', '/payments', ({ body, user }) => {
   const amount = round2(num(body.amount));
   const method = PAY_METHODS.includes(body.method) ? body.method : 'nakit';
   if (!(amount > 0)) throw new HttpError(400, 'Tutar sıfırdan büyük olmalı');
+  const cheque = method === 'cek' ? chequeFields(body.cheque) : null;
   const before = customerBalance(customerId);
   const now = nowStr();
   const id = nextId('payments');
@@ -551,14 +556,68 @@ on('POST', '/payments', ({ body, user }) => {
     id, doc_no: docNo, customer_id: customerId, user_id: user.id, sale_id: null, date: now, amount, method,
     balance_before: before, balance_after: round2(before - amount), note: str(body.note, 500), cancelled: 0, created_at: now,
   });
+  if (cheque) {
+    db.cheques.push({ id: nextId('cheques'), payment_id: id, customer_id: customerId, ...cheque, amount, status: 'portfoy', status_date: null, endorsed_to: null, created_at: now });
+  }
   return { id, doc_no: docNo };
 });
 on('POST', '/payments/:id/cancel', ({ params }) => {
   const p = db.payments.find((x) => x.id === Number(params.id));
   if (!p) throw new HttpError(404, 'Tahsilat bulunamadı');
   p.cancelled = 1;
+  db.cheques.filter((q) => q.payment_id === p.id).forEach((q) => { q.status = 'iptal'; q.status_date = todayStr(); });
   return { ok: true };
 }, { admin: true });
+
+// Çek takibi
+const chequeRow = (q) => {
+  const p = db.payments.find((x) => x.id === q.payment_id) || {};
+  return { ...q, customer_name: (db.customers.find((c) => c.id === q.customer_id) || {}).name, payment_doc_no: p.doc_no, payment_date: p.date };
+};
+on('GET', '/cheques', () => {
+  const rows = db.cheques.map(chequeRow).sort((a, b) => (a.due_date < b.due_date ? -1 : a.due_date > b.due_date ? 1 : a.id - b.id));
+  const today = todayStr();
+  const week = todayStr(new Date(Date.now() + 7 * 864e5));
+  const sum = (list) => ({ count: list.length, total: round2(list.reduce((a, q) => a + q.amount, 0)) });
+  const port = rows.filter((q) => q.status === 'portfoy');
+  return {
+    today,
+    rows,
+    summary: {
+      portfoy: sum(port),
+      overdue: sum(port.filter((q) => q.due_date < today)),
+      week: sum(port.filter((q) => q.due_date >= today && q.due_date <= week)),
+      tahsil: sum(rows.filter((q) => q.status === 'tahsil')),
+      ciro: sum(rows.filter((q) => q.status === 'ciro')),
+      karsiliksiz: sum(rows.filter((q) => q.status === 'karsiliksiz')),
+    },
+  };
+});
+on('GET', '/cheques/:id', ({ params }) => {
+  const q = db.cheques.find((x) => x.id === Number(params.id));
+  if (!q) throw new HttpError(404, 'Çek bulunamadı');
+  return chequeRow(q);
+});
+on('PUT', '/cheques/:id', ({ params, body }) => {
+  const q = db.cheques.find((x) => x.id === Number(params.id));
+  if (!q) throw new HttpError(404, 'Çek bulunamadı');
+  Object.assign(q, chequeFields(body));
+  return { ok: true };
+}, { admin: true });
+on('PUT', '/cheques/:id/status', ({ params, body, user }) => {
+  const q = db.cheques.find((x) => x.id === Number(params.id));
+  if (!q) throw new HttpError(404, 'Çek bulunamadı');
+  if (q.status === 'iptal') throw new HttpError(400, 'Tahsilatı iptal edilmiş çek değiştirilemez');
+  const ch = statusChange(body, todayStr());
+  if ((ch.status === 'karsiliksiz' || q.status === 'karsiliksiz') && ch.status !== q.status && user.role !== 'admin') {
+    throw new HttpError(403, 'Karşılıksız işlemi için yönetici yetkisi gerekir');
+  }
+  const p = db.payments.find((x) => x.id === q.payment_id);
+  if (p && ch.status === 'karsiliksiz' && q.status !== 'karsiliksiz') p.cancelled = 1;
+  else if (p && q.status === 'karsiliksiz' && ch.status !== 'karsiliksiz') p.cancelled = 0;
+  Object.assign(q, { status: ch.status, status_date: ch.date, endorsed_to: ch.endorsed_to });
+  return { ok: true };
+});
 
 // Fiş çıktıları
 const withWidth = (rc, q) => {
@@ -597,7 +656,7 @@ on('POST', '/receipts/:type/:id/print-link', ({ params }) => {
 });
 
 // Raporlar
-on('GET', '/reports/summary', ({ query }) => {
+function buildSummary(query) {
   const [from, to] = dateRange(query);
   const sales = db.sales.filter((s) => !s.cancelled && s.date >= from && s.date <= to);
   const pays = db.payments.filter((p) => !p.cancelled && p.date >= from && p.date <= to);
@@ -629,11 +688,16 @@ on('GET', '/reports/summary', ({ query }) => {
     g.total = round2(g.total + s.total);
     cust.set(s.customer_id, g);
   }
+  const today = todayStr();
+  const week = todayStr(new Date(Date.now() + 7 * 864e5));
+  const port = db.cheques.filter((q) => q.status === 'portfoy');
+  const csum = (list) => ({ count: list.length, total: round2(list.reduce((x, q) => x + q.amount, 0)) });
+  const cheques = { portfoy: csum(port), overdue: csum(port.filter((q) => q.due_date < today)), week: csum(port.filter((q) => q.due_date >= today && q.due_date <= week)) };
   const receivable = round2(db.customers.filter((c) => c.active).reduce((a, c) => {
     const b = customerBalance(c.id);
     return a + (b > 0 ? b : 0);
   }, 0));
-  return {
+  return summaryDoc({
     from: from.slice(0, 10), to: to.slice(0, 10),
     sales: { count: sales.length, total: round2(sales.reduce((a, s) => a + s.total, 0)), discount: round2(sales.reduce((a, s) => a + s.discount, 0)) },
     byType: group(sales, 'payment_type', 'total'),
@@ -641,7 +705,21 @@ on('GET', '/reports/summary', ({ query }) => {
     products: [...prod.values()].sort((a, b) => b.total - a.total),
     customers: [...cust.values()].sort((a, b) => b.total - a.total),
     receivable,
-  };
+    cheques,
+  }, settingsAll(), nowStr());
+}
+on('GET', '/reports/summary', ({ query }) => withWidth(buildSummary(query), query));
+on('GET', '/reports/summary\\.pdf', ({ query }) => receiptPdf(withWidth(buildSummary(query), query)));
+on('GET', '/reports/summary/escpos', ({ query }) => {
+  const b64 = reportEscposB64(withWidth(buildSummary(query), query));
+  if (query.format === 'base64') return { base64: b64 };
+  return Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)).buffer;
+});
+on('POST', '/reports/summary/print-link', ({ query }) => {
+  const rc = buildSummary(query);
+  const json = JSON.stringify({ receipt: rc, escpos: reportEscposB64(rc) });
+  const utf8 = String.fromCharCode(...new TextEncoder().encode(json));
+  return { data: btoa(utf8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
 });
 
 function buildCustomerReport(cid, query) {

@@ -167,6 +167,20 @@ test('satış, tahsilat, bakiye ve fiş çıktıları', async () => {
 
     const rep = (await call('GET', '/reports/summary')).data;
     assert.strictEqual(rep.sales.count, 1);
+    // Raporlar sayfası yazdırma
+    assert.strictEqual(rep.type, 'sreport');
+    for (const w of ['80', '58']) {
+      const sp = await call('GET', `/reports/summary.pdf?width=${w}`);
+      assert.strictEqual(sp.data.slice(0, 4).toString(), '%PDF');
+      assert.strictEqual((await call('GET', `/reports/summary/escpos?width=${w}`)).data[0], 0x1b);
+    }
+    fs.writeFileSync(path.join(tmp, 'summary.pdf'), (await call('GET', '/reports/summary.pdf')).data);
+    const slink = (await call('POST', '/reports/summary/print-link')).data;
+    const keep2 = token;
+    token = null;
+    const sprint = await call('GET', `/print/${slink.token}`);
+    token = keep2;
+    assert.strictEqual(sprint.data.receipt.type, 'sreport');
     const cr = (await call('GET', `/reports/customer?customer_id=${cid}`)).data;
     assert.strictEqual(cr.sales.length, 1);
     assert.strictEqual(cr.products.find((p) => p.name === 'Mandalina İzmir').KG, 3.51);
@@ -264,4 +278,83 @@ test('dosya sürümleme (?v=)', () => {
   assert.strictEqual(versionHtml('<link rel="manifest" href="manifest.webmanifest">', 'x'), '<link rel="manifest" href="manifest.webmanifest">');
   assert.strictEqual(versionJs("import { a } from './core.js';\nimport('./x.js');", 'abc'), "import { a } from './core.js?v=abc';\nimport('./x.js?v=abc');");
   assert.strictEqual(versionSw("const CACHE = 'yns-dev';", 'abc'), "const CACHE = 'yns-abc';");
+});
+
+
+test('kredi kartı ve çek tahsilatı, çek takibi', async () => {
+  const { app, db } = await createApp();
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  let token;
+  const call = async (method, url, body) => {
+    const r = await fetch(base + url, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  try {
+    token = (await call('POST', '/auth/login', { pin: '1234' })).data.token;
+    const cid = (await call('POST', '/customers', { name: 'Çek Test Lokantası', opening_balance: 1000 })).data.id;
+    const bal = async () => (await call('GET', `/customers/${cid}`)).data.balance;
+
+    // Kredi kartı
+    const pos = await call('POST', '/payments', { customer_id: cid, amount: 100, method: 'pos' });
+    assert.strictEqual(pos.status, 200);
+    assert.strictEqual((await call('GET', `/receipts/payment/${pos.data.id}`)).data.methodLabel, 'KREDİ KARTI');
+    assert.strictEqual(await bal(), 900);
+
+    // Çek: vade zorunlu
+    assert.strictEqual((await call('POST', '/payments', { customer_id: cid, amount: 300, method: 'cek', cheque: {} })).status, 400);
+    const due = '2026-12-20';
+    const ck = await call('POST', '/payments', { customer_id: cid, amount: 300, method: 'cek', cheque: { due_date: due, cheque_no: '123456', bank: 'Ziraat Bankası', branch: 'Antalya', drawer: 'Çek Test Ltd' } });
+    assert.strictEqual(ck.status, 200, JSON.stringify(ck.data));
+    assert.strictEqual(await bal(), 600);
+    const rc = (await call('GET', `/receipts/payment/${ck.data.id}`)).data;
+    assert.deepStrictEqual([rc.methodLabel, rc.cheque.no, rc.cheque.due, rc.cheque.status], ['ÇEK', '123456', '20.12.2026', 'portfoy']);
+    for (const w of ['80', '58']) {
+      assert.strictEqual((await call('GET', `/receipts/payment/${ck.data.id}.pdf?width=${w}`)).status, 200);
+      assert.strictEqual((await call('GET', `/receipts/payment/${ck.data.id}/escpos?width=${w}`)).status, 200);
+    }
+
+    let list = (await call('GET', '/cheques')).data;
+    const q = list.rows.find((x) => x.payment_id === ck.data.id);
+    assert.deepStrictEqual([q.amount, q.status, q.customer_name, q.bank], [300, 'portfoy', 'Çek Test Lokantası', 'Ziraat Bankası']);
+    assert.ok(list.summary.portfoy.total >= 300);
+    const sum = (await call('GET', '/reports/summary')).data;
+    assert.ok(sum.cheques.portfoy.count >= 1);
+
+    // Ciro: kime zorunlu
+    assert.strictEqual((await call('PUT', `/cheques/${q.id}/status`, { status: 'ciro' })).status, 400);
+    assert.strictEqual((await call('PUT', `/cheques/${q.id}/status`, { status: 'ciro', endorsed_to: 'Hal Tedarikçisi', date: '2026-12-15' })).status, 200);
+    let one = (await call('GET', `/cheques/${q.id}`)).data;
+    assert.deepStrictEqual([one.status, one.endorsed_to, one.status_date], ['ciro', 'Hal Tedarikçisi', '2026-12-15']);
+    assert.strictEqual(await bal(), 600);
+
+    // Karşılıksız: tutar müşteri borcuna geri eklenir
+    await call('PUT', `/cheques/${q.id}/status`, { status: 'karsiliksiz' });
+    assert.strictEqual(await bal(), 900);
+    // Geri al (portföye): tekrar düşülür
+    await call('PUT', `/cheques/${q.id}/status`, { status: 'portfoy' });
+    one = (await call('GET', `/cheques/${q.id}`)).data;
+    assert.deepStrictEqual([one.status, one.status_date, one.endorsed_to], ['portfoy', null, null]);
+    assert.strictEqual(await bal(), 600);
+    await call('PUT', `/cheques/${q.id}/status`, { status: 'tahsil' });
+    assert.strictEqual(await bal(), 600);
+
+    // Bilgi düzeltme
+    await call('PUT', `/cheques/${q.id}`, { due_date: '2026-12-25', cheque_no: '999', bank: 'Akbank' });
+    one = (await call('GET', `/cheques/${q.id}`)).data;
+    assert.deepStrictEqual([one.due_date, one.cheque_no, one.bank], ['2026-12-25', '999', 'Akbank']);
+
+    // Tahsilat iptal -> çek iptal, değiştirilemez
+    const ck2 = (await call('POST', '/payments', { customer_id: cid, amount: 50, method: 'cek', cheque: { due_date: due } })).data;
+    await call('POST', `/payments/${ck2.id}/cancel`);
+    list = (await call('GET', '/cheques')).data;
+    const q2 = list.rows.find((x) => x.payment_id === ck2.id);
+    assert.strictEqual(q2.status, 'iptal');
+    assert.strictEqual((await call('PUT', `/cheques/${q2.id}/status`, { status: 'tahsil' })).status, 400);
+    assert.strictEqual(await bal(), 600);
+  } finally {
+    server.close();
+    await db.close();
+  }
 });

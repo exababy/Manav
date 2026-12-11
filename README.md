@@ -26,6 +26,14 @@ Her gün işletmelere (lokanta, market, otel…) sebze/meyve satan manav için w
   **Birim / Miktar / Fiyat** olarak değiştirilir, ürün eklenip çıkarılabilir; iskonto, ödeme
   şekli, not ve tarih güncellenir. Belge no ve müşteri korunur, bakiye otomatik düzelir.
   (Yönetici yetkisi gerekir)
+- **Tahsilat şekilleri** – Nakit, Havale/EFT, **Kredi Kartı** ve **Çek**. Çekte vade tarihi (zorunlu),
+  çek no, banka, şube ve keşideci kaydedilir; makbuzda yazdırılır.
+- **Çek takibi** – Ana sayfa → Çekler: portföydeki, vadesi geçen, 7 gün içinde vadesi gelen, tahsil edilen,
+  ciro edilen ve karşılıksız çekler. Durum değiştirme (tahsil edildi / ciro et (kime) / karşılıksız / portföye
+  geri al). **Karşılıksız** işaretlenen çekin tutarı müşteri borcuna geri eklenir; geri alınırsa tekrar düşülür.
+  Vadesi geçen / yaklaşan çekler için ana sayfada uyarı çıkar.
+- **Rapor yazdırma** – Raporlar sayfasındaki özet (satış, tahsilat dağılımı, ürün ve müşteri bazında) ve
+  müşteri bazında satış raporu fiş görünümünde yazdırılır / PDF olarak paylaşılır.
 - **Ürünler** – resim (kamera/galeri), emoji, kategori, KG/KASA/ADET fiyatları, KDV
 - **Toplu ürün ekleme** – 70+ hazır sebze/meyve listesinden "Tümünü Seç → Ekle"
   veya `Ad; Birim; Fiyat` formatında liste yapıştırma

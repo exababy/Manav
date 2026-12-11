@@ -197,6 +197,21 @@ function layout(doc, r, draw) {
     doc.font('B').fontSize(11);
     text(fmtMoney(r.amount), M, y - 1, { width: IW, align: 'right' });
     y += 18;
+    if (r.cheque) {
+      const q = r.cheque;
+      const row = (k, v) => {
+        if (!v) return;
+        doc.font('R').fontSize(8);
+        text(k, M, y, { width: IW * 0.35 });
+        text(fit(doc, v, IW * 0.65), M + IW * 0.35, y, { width: IW * 0.65, align: 'right' });
+        y += 11;
+      };
+      row('Çek No', q.no);
+      row('Banka', [q.bank, q.branch].filter(Boolean).join(' / '));
+      row('Keşideci', q.drawer);
+      row('Vade', q.due);
+      y += 4;
+    }
   }
 
   if (r.options.showBalance) {
@@ -344,6 +359,106 @@ function layoutReport(doc, r, draw) {
   return y;
 }
 
+const SALE_TYPE = { veresiye: 'Veresiye', nakit: 'Peşin (nakit)', havale: 'Havale/EFT', pos: 'Kredi kartı' };
+const PAY_TYPE = { nakit: 'Nakit', havale: 'Havale/EFT', pos: 'Kredi kartı', cek: 'Çek' };
+
+/** Genel satış raporu (Raporlar sayfası), termal fiş görünümünde */
+function layoutSummary(doc, r, draw) {
+  const W = doc.page.width;
+  const M = 8;
+  const IW = W - M * 2;
+  const narrow = r.options.paperWidth === 58;
+  let y = M + 2;
+  const text = (str, x, yy, opts = {}) => { if (draw) doc.text(str, x, yy, { lineBreak: false, ...opts }); };
+  const line = (yy, dash = false) => {
+    if (!draw) return;
+    doc.save().lineWidth(0.5);
+    if (dash) doc.dash(2, { space: 2 });
+    doc.moveTo(M, yy).lineTo(W - M, yy).stroke();
+    doc.restore();
+  };
+  const para = (str, font, size, opts = {}) => {
+    doc.font(font).fontSize(size);
+    const h = doc.heightOfString(str, { width: IW, ...opts });
+    if (draw) doc.text(str, M, y, { width: IW, ...opts });
+    y += h;
+  };
+  const kv = (k, v, bold) => {
+    doc.font(bold ? 'B' : 'R').fontSize(8.5);
+    text(k, M, y, { width: IW * 0.6 });
+    doc.font('B').fontSize(8.5);
+    text(v, M + IW * 0.4, y, { width: IW * 0.6, align: 'right' });
+    y += 12.5;
+  };
+  const section = (t) => { y += 4; line(y, true); y += 5; para(t, 'B', 9); y += 3; };
+  const c = r.company;
+  para(c.name || '', 'B', 13, { align: 'center' });
+  if (c.branch) para(c.branch, 'B', 9, { align: 'center' });
+  if (c.phone) para(`TEL : ${c.phone}`, 'B', 7, { align: 'center' });
+  y += 4; line(y); y += 6;
+  para(r.title, 'B', 10, { align: 'center' });
+  y += 3;
+  para(`Tarih: ${r.from === r.to ? dmy(r.from) : `${dmy(r.from)} - ${dmy(r.to)}`}`, 'R', 8.5, { align: 'center' });
+
+  section('SATIŞ');
+  kv('Fiş sayısı', String(r.sales.count));
+  for (const t of ['veresiye', 'nakit', 'havale', 'pos']) {
+    const x = r.byType.find((b) => b.payment_type === t);
+    if (x) kv(SALE_TYPE[t], fmtMoney(x.total));
+  }
+  if (r.sales.discount) kv('İskonto', fmtMoney(r.sales.discount));
+  kv('Toplam Satış', fmtMoney(r.sales.total), true);
+
+  section('TAHSİLAT');
+  let payTotal = 0;
+  for (const m of ['nakit', 'havale', 'pos', 'cek']) {
+    const x = r.payments.find((p) => p.method === m);
+    if (x) { kv(PAY_TYPE[m], fmtMoney(x.total)); payTotal += x.total; }
+  }
+  kv('Toplam Tahsilat', fmtMoney(payTotal), true);
+
+  section('GÜNCEL DURUM');
+  kv('Toplam alacak', fmtMoney(r.receivable));
+  if (r.cheques && r.cheques.portfoy.count) kv(`Portföydeki çek (${r.cheques.portfoy.count})`, fmtMoney(r.cheques.portfoy.total));
+
+  const fs = 7.2;
+  const rowH = fs + 3.2;
+  if (r.products.length) {
+    section('ÜRÜN BAZINDA');
+    for (const p of r.products) {
+      doc.font('R').fontSize(fs);
+      const q = `${fmtQty(p.qty)} ${p.unit}`;
+      if (narrow) {
+        text(fit(doc, p.name, IW * 0.62), M, y);
+        text(fmtMoney(p.total), M, y, { width: IW, align: 'right' });
+        y += rowH;
+        text(`  ${q}`, M, y);
+        y += rowH;
+      } else {
+        text(fit(doc, p.name, IW * 0.5), M, y);
+        text(q, M + IW * 0.5, y, { width: IW * 0.22, align: 'right' });
+        text(fmtMoney(p.total), M + IW * 0.72, y, { width: IW * 0.28, align: 'right' });
+        y += rowH;
+      }
+    }
+  }
+  if (r.customers.length) {
+    section('MÜŞTERİ BAZINDA');
+    for (const x of r.customers) {
+      doc.font('R').fontSize(fs);
+      text(fit(doc, x.name, IW * (narrow ? 0.55 : 0.6)), M, y);
+      text(`${x.count} fiş`, M + IW * (narrow ? 0.5 : 0.6), y, { width: IW * 0.15, align: 'right' });
+      text(fmtMoney(x.total), M + IW * 0.7, y, { width: IW * 0.3, align: 'right' });
+      y += rowH;
+    }
+  }
+  y += 6; line(y); y += 6;
+  if (r.printedAt) para(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`, 'R', 7, { align: 'center' });
+  if (r.options.footer) para(r.options.footer, 'R', 9, { align: 'center' });
+  y += M + 6;
+  return y;
+}
+
 /**
  * Fiş modelinden PDF üretir. Parçaları (Uint8Array) döndürür.
  * Sunucu ve tarayıcı (GitHub Pages demo) aynı kodu kullanır.
@@ -351,7 +466,7 @@ function layoutReport(doc, r, draw) {
 function renderPdf(PDFDocument, fonts, r) {
   const width = (r.options.paperWidth === 58 ? 58 : 80) * MM;
   const measure = newDoc(PDFDocument, fonts, width, 2000);
-  const draw = r.type === 'creport' ? layoutReport : layout;
+  const draw = r.type === 'creport' ? layoutReport : r.type === 'sreport' ? layoutSummary : layout;
   const height = Math.ceil(draw(measure, r, false));
   const doc = newDoc(PDFDocument, fonts, width, Math.max(height, 120));
   draw(doc, r, true);

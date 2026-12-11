@@ -43,4 +43,19 @@ function reportDoc(base, s, printedAt) {
   };
 }
 
-module.exports = { pivotByUnit, reportDoc };
+/** Genel satış raporu (Raporlar sayfası) yazdırılabilir belge */
+function summaryDoc(base, s, printedAt) {
+  const { companyFrom, optionsFrom } = require('./receipt');
+  return {
+    ...base,
+    type: 'sreport',
+    id: 0,
+    title: 'SATIŞ RAPORU',
+    docNo: `Satis-Raporu-${base.from}_${base.to}`,
+    company: companyFrom(s),
+    options: optionsFrom(s),
+    printedAt,
+  };
+}
+
+module.exports = { pivotByUnit, reportDoc, summaryDoc };

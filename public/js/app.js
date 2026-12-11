@@ -8,7 +8,10 @@ import { printButtons, handlePrintAction, sendBluetooth, caps, savedPrinterName,
 
 const UNITS = ['KG', 'KASA', 'ADET'];
 const PRICE_COL = { KG: 'price_kg', KASA: 'price_kasa', ADET: 'price_adet' };
-const PAY_LABEL = { veresiye: 'Veresiye', nakit: 'Nakit', havale: 'Havale/EFT', pos: 'Kredi Kartı' };
+const PAY_LABEL = { veresiye: 'Veresiye', nakit: 'Nakit', havale: 'Havale/EFT', pos: 'Kredi Kartı', cek: 'Çek' };
+const PAY_ICON = { nakit: '💵', havale: '🏦', pos: '💳', cek: '📝' };
+const BANKS = ['Ziraat Bankası', 'İş Bankası', 'Garanti BBVA', 'Yapı Kredi', 'Akbank', 'Halkbank', 'VakıfBank', 'QNB', 'Denizbank', 'TEB', 'Şekerbank', 'Kuveyt Türk', 'Albaraka', 'ING', 'HSBC', 'Fibabanka', 'Odeabank'];
+const CHEQUE_STATUS = { portfoy: 'Portföyde', tahsil: 'Tahsil edildi', ciro: 'Ciro edildi', karsiliksiz: 'Karşılıksız', iptal: 'İptal' };
 const app = $('#app');
 
 // =====================================================================
@@ -60,6 +63,7 @@ const routes = {
   '/musteriler': viewCustomers,
   '/cariler': viewCustomers,
   '/raporlar': viewReports,
+  '/cekler': viewCheques,
   '/ayarlar': viewSettings,
 };
 
@@ -242,6 +246,7 @@ async function viewLogin() {
 async function viewHome() {
   app.innerHTML = `${topbar({ back: false })}
     <div class="page">
+      <div data-cheque-alert></div>
       <div class="stats" data-stats><div class="stat"><div class="k">Bugün</div><div class="v">…</div></div></div>
       <div class="tiles">
         <button class="tile main" data-go="/satis"><span class="ic">🛒</span>Satış</button>
@@ -250,6 +255,7 @@ async function viewHome() {
         <button class="tile" data-go="/hareketler"><span class="ic">🧾</span>Fişler</button>
         <button class="tile" data-go="/musteriler"><span class="ic">🏪</span>Müşteriler</button>
         <button class="tile" data-go="/urunler"><span class="ic">🥕</span>Ürünler</button>
+        <button class="tile" data-go="/cekler"><span class="ic">📝</span>Çekler</button>
         <button class="tile" data-go="/raporlar"><span class="ic">📊</span>Raporlar</button>
         <button class="tile" data-go="/ayarlar"><span class="ic">⚙️</span>Ayarlar</button>
       </div>
@@ -260,13 +266,23 @@ async function viewHome() {
   try {
     const r = await GET(`/reports/summary?from=${ymd()}&to=${ymd()}`);
     const pay = (m) => (r.payments.find((p) => p.method === m) || { total: 0 }).total;
+    const payTotal = r.payments.reduce((a, p) => a + p.total, 0);
+    const payParts = ['nakit', 'havale', 'pos', 'cek'].filter((m) => pay(m)).map((m) => `${PAY_LABEL[m]} ${money(pay(m))}`).join(' · ');
+    const empty = { count: 0, total: 0 };
+    const chq = r.cheques || { portfoy: empty, overdue: empty, week: empty };
     const el = $('[data-stats]');
     if (el) {
       el.innerHTML = `
         <div class="stat"><div class="k">Bugünkü Satış</div><div class="v">${tl(r.sales.total)}</div><div class="small muted">${r.sales.count} fiş</div></div>
-        <div class="stat"><div class="k">Nakit Tahsilat</div><div class="v">${tl(pay('nakit'))}</div></div>
-        <div class="stat"><div class="k">Havale Tahsilat</div><div class="v">${tl(pay('havale'))}</div></div>
+        <div class="stat"><div class="k">Bugünkü Tahsilat</div><div class="v">${tl(payTotal)}</div><div class="small muted">${payParts || '—'}</div></div>
+        <div class="stat"><div class="k">Portföydeki Çek</div><div class="v">${tl(chq.portfoy.total)}</div><div class="small muted">${chq.portfoy.count} çek</div></div>
         <div class="stat"><div class="k">Toplam Alacak</div><div class="v pos">${tl(r.receivable)}</div></div>`;
+    }
+    const alert = $('[data-cheque-alert]');
+    if (alert && (chq.overdue.count || chq.week.count)) {
+      alert.innerHTML = `<button class="banner ${chq.overdue.count ? 'danger' : 'edit'}" data-go-cheques style="width:100%;text-align:left">
+        <span>📝 ${chq.overdue.count ? `<b>${chq.overdue.count} çekin vadesi geçti</b> (${tl(chq.overdue.total)})` : ''}${chq.overdue.count && chq.week.count ? ' · ' : ''}${chq.week.count ? `<b>${chq.week.count} çekin vadesi 7 gün içinde</b> (${tl(chq.week.total)})` : ''}</span><span>›</span></button>`;
+      $('[data-go-cheques]').onclick = () => go('/cekler');
     }
   } catch (e) { handleErr(e); }
 }
@@ -872,9 +888,23 @@ async function viewPayment() {
       </div>
       <div class="card">
         <label style="margin-top:0">Ödeme Şekli</label>
-        <div class="seg" data-m>
+        <div class="seg seg-grid" data-m>
           <button data-v="nakit" class="on">💵 Nakit</button>
           <button data-v="havale">🏦 Havale/EFT</button>
+          <button data-v="pos">💳 Kredi Kartı</button>
+          <button data-v="cek">📝 Çek</button>
+        </div>
+        <div data-cheque class="hidden cheque-box">
+          <div class="row">
+            <div><label>Vade Tarihi *</label><input type="date" data-q="due_date" value="${ymd(new Date(Date.now() + 30 * 864e5))}"></div>
+            <div><label>Çek No</label><input data-q="cheque_no" maxlength="50" inputmode="numeric"></div>
+          </div>
+          <div class="row">
+            <div><label>Banka</label><input data-q="bank" maxlength="100" list="banks"></div>
+            <div><label>Şube</label><input data-q="branch" maxlength="100"></div>
+          </div>
+          <label>Keşideci (çeki yazan)</label><input data-q="drawer" maxlength="200" value="${esc(c.name)}">
+          <datalist id="banks">${BANKS.map((b) => `<option>${b}</option>`).join('')}</datalist>
         </div>
         <label>Tutar (₺)</label>
         <input type="text" inputmode="decimal" class="big-input" data-amount placeholder="0,00">
@@ -902,12 +932,19 @@ async function viewPayment() {
     if (!b) return;
     method = b.dataset.v;
     $$('[data-v]').forEach((x) => x.classList.toggle('on', x === b));
+    $('[data-cheque]').classList.toggle('hidden', method !== 'cek');
   };
   $('[data-save]').onclick = (e) => busy(e.currentTarget, async () => {
     const a = round2(parseNum(amt.value));
     if (!(a > 0)) { toast('Tutar girin', 'err'); amt.focus(); return; }
+    const body = { customer_id: c.id, amount: a, method, note: $('[data-note]').value };
+    if (method === 'cek') {
+      body.cheque = {};
+      $$('[data-q]').forEach((i) => { body.cheque[i.dataset.q] = i.value; });
+      if (!body.cheque.due_date) { toast('Çekin vade tarihini girin', 'err'); return; }
+    }
     try {
-      const r = await POST('/payments', { customer_id: c.id, amount: a, method, note: $('[data-note]').value });
+      const r = await POST('/payments', body);
       toast('Tahsilat kaydedildi', 'ok');
       await refreshCustomers();
       await viewPayment();
@@ -923,7 +960,7 @@ async function viewPayment() {
     el.innerHTML = rows.length
       ? rows.slice(0, 30).map((p) => `
         <button class="li ${p.cancelled ? 'cancelled' : ''}" data-pay="${p.id}">
-          <div class="thumb">${p.method === 'havale' ? '🏦' : '💵'}</div>
+          <div class="thumb">${PAY_ICON[p.method] || '💵'}</div>
           <div class="main"><div class="t1">${esc(p.doc_no)} · ${PAY_LABEL[p.method] || p.method}</div><div class="t2">${fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</div></div>
           <div class="amt">${tl(p.amount)}</div>
         </button>`).join('')
@@ -1060,7 +1097,7 @@ async function viewHistory() {
         <div class="page-title" style="font-size:16px;margin-top:16px">Tahsilatlar</div>
         <div class="list" data-pays>${pays.map((p) => `
           <button class="li ${p.cancelled ? 'cancelled' : ''}" data-id="${p.id}">
-            <div class="thumb">${p.method === 'havale' ? '🏦' : '💵'}</div>
+            <div class="thumb">${PAY_ICON[p.method] || '💵'}</div>
             <div class="main"><div class="t1">${esc(p.customer_name)}</div><div class="t2">${esc(p.doc_no)} · ${fmtDate(p.date).slice(11)} · ${PAY_LABEL[p.method] || p.method}${p.sale_id ? ' · satışta alındı' : ''}${p.cancelled ? ' · İPTAL' : ''}</div></div>
             <div class="amt">${tl(p.amount)}</div>
           </button>`).join('') || '<div class="empty">Tahsilat yok</div>'}</div>`;
@@ -1406,6 +1443,174 @@ Patates; KASA; 250</pre>
 }
 
 // =====================================================================
+// ÇEK TAKİBİ
+// =====================================================================
+let chequeTab = 'portfoy';
+
+async function viewCheques() {
+  app.innerHTML = `${topbar()}
+    <div class="page">
+      <div class="page-title">📝 Çek Takibi</div>
+      <div data-out><div class="spinner"></div></div>
+    </div>`;
+  bindTopbar(() => viewCheques());
+  let data;
+  try { data = await GET('/cheques'); } catch (e) { handleErr(e); return; }
+  const { rows, summary, today } = data;
+  const week = ymd(new Date(Date.now() + 7 * 864e5));
+  const tabs = [
+    ['portfoy', 'Portföyde', (q) => q.status === 'portfoy'],
+    ['overdue', 'Vadesi Geçen', (q) => q.status === 'portfoy' && q.due_date < today],
+    ['week', '7 Gün İçinde', (q) => q.status === 'portfoy' && q.due_date >= today && q.due_date <= week],
+    ['tahsil', 'Tahsil Edilen', (q) => q.status === 'tahsil'],
+    ['ciro', 'Ciro Edilen', (q) => q.status === 'ciro'],
+    ['karsiliksiz', 'Karşılıksız', (q) => q.status === 'karsiliksiz'],
+    ['all', 'Tümü', () => true],
+  ];
+  const out = $('[data-out]');
+  const draw = () => {
+    const [, , filter] = tabs.find((t) => t[0] === chequeTab) || tabs[0];
+    const list = rows.filter(filter);
+    const total = list.reduce((a, q) => a + q.amount, 0);
+    out.innerHTML = `
+      <div class="stats">
+        <div class="stat"><div class="k">Portföyde</div><div class="v">${tl(summary.portfoy.total)}</div><div class="small muted">${summary.portfoy.count} çek</div></div>
+        <div class="stat"><div class="k">Vadesi Geçen</div><div class="v ${summary.overdue.count ? 'pos' : ''}">${tl(summary.overdue.total)}</div><div class="small muted">${summary.overdue.count} çek</div></div>
+        <div class="stat"><div class="k">7 Gün İçinde</div><div class="v">${tl(summary.week.total)}</div><div class="small muted">${summary.week.count} çek</div></div>
+        <div class="stat"><div class="k">Karşılıksız</div><div class="v">${tl(summary.karsiliksiz.total)}</div><div class="small muted">${summary.karsiliksiz.count} çek</div></div>
+      </div>
+      <div class="chips" style="margin-bottom:10px">${tabs.map(([k, label]) => `<button class="chip ${chequeTab === k ? 'on' : ''}" data-tab="${k}">${label}</button>`).join('')}</div>
+      <div class="list" data-list>${list.map((q) => {
+        const due = q.due_date;
+        const cls = q.status !== 'portfoy' ? '' : due < today ? 'pos' : due <= week ? 'warn' : '';
+        return `
+        <button class="li ${q.status === 'iptal' ? 'cancelled' : ''}" data-id="${q.id}">
+          <div class="thumb">📝</div>
+          <div class="main">
+            <div class="t1">${esc(q.customer_name)}</div>
+            <div class="t2">${q.cheque_no ? `No ${esc(q.cheque_no)} · ` : ''}${esc(q.bank || '')}${q.bank ? ' · ' : ''}<span class="chq-st ${q.status}">${CHEQUE_STATUS[q.status] || q.status}</span>${q.status === 'ciro' && q.endorsed_to ? ` → ${esc(q.endorsed_to)}` : ''}</div>
+          </div>
+          <div class="right"><div class="amt">${tl(q.amount)}</div><div class="small ${cls}"><b>Vade ${fmtDate(due)}</b></div></div>
+        </button>`;
+      }).join('') || '<div class="empty">Bu listede çek yok</div>'}</div>
+      ${list.length ? `<p class="small muted right">${list.length} çek · toplam <b>${tl(total)}</b></p>` : ''}
+      <p class="small muted">Çek tahsilatı, Tahsilat ekranında ödeme şekli olarak "Çek" seçilerek girilir.</p>`;
+    $$('[data-tab]', out).forEach((b) => { b.onclick = () => { chequeTab = b.dataset.tab; draw(); }; });
+    $('[data-list]', out).onclick = (e) => {
+      const b = e.target.closest('[data-id]');
+      if (b) chequeDetail(Number(b.dataset.id), () => viewCheques());
+    };
+  };
+  draw();
+}
+
+/** Çek detayı ve durum değiştirme */
+async function chequeDetail(id, onChange) {
+  let q;
+  try { q = await GET(`/cheques/${id}`); } catch (e) { handleErr(e); return; }
+  const today = ymd();
+  const row = (k, v) => (v ? `<div class="r"><span class="muted">${k}</span><b>${esc(v)}</b></div>` : '');
+  const s = sheet({
+    title: `Çek · ${q.customer_name}`,
+    body: `
+      <div class="card">
+        <div style="font-size:26px;font-weight:800">${tl(q.amount)}</div>
+        <div style="margin:4px 0 10px"><span class="chq-st ${q.status}">${CHEQUE_STATUS[q.status] || q.status}</span>
+          ${q.status_date ? `<span class="small muted"> · ${fmtDate(q.status_date)}</span>` : ''}
+          ${q.status === 'ciro' && q.endorsed_to ? `<span class="small"> → <b>${esc(q.endorsed_to)}</b></span>` : ''}</div>
+        <div class="totals" style="margin:0;padding:0 2px">
+          ${row('Vade', fmtDate(q.due_date))}
+          ${row('Çek No', q.cheque_no)}
+          ${row('Banka', [q.bank, q.branch].filter(Boolean).join(' / '))}
+          ${row('Keşideci', q.drawer)}
+          ${row('Tahsilat', `${q.payment_doc_no} · ${fmtDate(q.payment_date)}`)}
+          ${row('Not', q.note)}
+        </div>
+      </div>
+      ${q.status === 'iptal' ? '<p class="muted">Bu çekin tahsilatı iptal edildi.</p>' : `
+      <label>Durum değiştir</label>
+      <div class="seg seg-grid" data-st>
+        ${['portfoy', 'tahsil', 'ciro', 'karsiliksiz'].map((k) => `<button data-s="${k}" class="${q.status === k ? 'on' : ''}">${{ portfoy: '📁 Portföyde', tahsil: '✅ Tahsil Edildi', ciro: '↪️ Ciro Et', karsiliksiz: '⛔ Karşılıksız' }[k]}</button>`).join('')}
+      </div>
+      <div data-extra></div>`}
+      <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn outline sm" data-receipt>🧾 Tahsilat Makbuzu</button>
+        ${isAdmin() && q.status !== 'iptal' ? '<button class="btn outline sm" data-edit>✏️ Bilgileri Düzelt</button>' : ''}
+      </div>
+      <div style="height:12px"></div>`,
+  });
+  $('[data-receipt]', s.el).onclick = () => showReceipt('payment', q.payment_id, { onCancel: () => { s.close(); onChange && onChange(); } });
+  const ed = $('[data-edit]', s.el);
+  if (ed) ed.onclick = () => { s.close(); editCheque(q, onChange); };
+  const st = $('[data-st]', s.el);
+  if (!st) return;
+  st.onclick = (e) => {
+    const b = e.target.closest('[data-s]');
+    if (!b) return;
+    const next = b.dataset.s;
+    $$('[data-s]', s.el).forEach((x) => x.classList.toggle('on', x === b));
+    const extra = $('[data-extra]', s.el);
+    if (next === q.status && next !== 'ciro') { extra.innerHTML = ''; return; }
+    const info = {
+      portfoy: 'Çek tekrar portföye alınır.',
+      tahsil: 'Çek bankadan tahsil edildi olarak işaretlenir.',
+      ciro: 'Çek başka birine (tedarikçi vb.) verildi olarak işaretlenir.',
+      karsiliksiz: '⚠️ Çek karşılıksız çıktı: bu tahsilat iptal edilir ve <b>tutar müşterinin borcuna geri eklenir</b>.',
+    }[next];
+    extra.innerHTML = `
+      <p class="small">${info}${q.status === 'karsiliksiz' && next !== 'karsiliksiz' ? ' Karşılıksız kaydı geri alınır, tahsilat tekrar geçerli olur.' : ''}</p>
+      ${next === 'ciro' ? `<label>Kime ciro edildi *</label><input data-endorse maxlength="200" value="${esc(q.endorsed_to || '')}">` : ''}
+      ${next !== 'portfoy' ? `<label>Tarih</label><input type="date" data-date value="${today}">` : ''}
+      <div style="height:10px"></div>
+      <button class="btn ${next === 'karsiliksiz' ? 'red' : 'primary'} block lg" data-apply>Kaydet</button>`;
+    $('[data-apply]', s.el).onclick = (ev) => busy(ev.currentTarget, async () => {
+      const body = { status: next };
+      const d = $('[data-date]', s.el);
+      if (d) body.date = d.value;
+      const en = $('[data-endorse]', s.el);
+      if (en) body.endorsed_to = en.value;
+      try {
+        await PUT(`/cheques/${q.id}/status`, body);
+        toast('Çek durumu güncellendi', 'ok');
+        s.close();
+        await refreshCustomers();
+        onChange && onChange();
+      } catch (err) { handleErr(err); }
+    });
+  };
+}
+
+function editCheque(q, onSaved) {
+  const s = sheet({
+    title: 'Çek Bilgilerini Düzelt',
+    body: `
+      <div class="row">
+        <div><label>Vade Tarihi *</label><input type="date" data-q="due_date" value="${esc(q.due_date)}"></div>
+        <div><label>Çek No</label><input data-q="cheque_no" value="${esc(q.cheque_no || '')}"></div>
+      </div>
+      <div class="row">
+        <div><label>Banka</label><input data-q="bank" list="banks2" value="${esc(q.bank || '')}"></div>
+        <div><label>Şube</label><input data-q="branch" value="${esc(q.branch || '')}"></div>
+      </div>
+      <label>Keşideci</label><input data-q="drawer" value="${esc(q.drawer || '')}">
+      <label>Not</label><input data-q="note" value="${esc(q.note || '')}">
+      <datalist id="banks2">${BANKS.map((b) => `<option>${b}</option>`).join('')}</datalist>
+      <p class="small muted">Tutar değişecekse tahsilatı iptal edip yeniden girin.</p>`,
+    foot: '<button class="btn outline grow" data-close>Vazgeç</button><button class="btn primary grow lg" data-save>Kaydet</button>',
+  });
+  $('[data-save]', s.el).onclick = (e) => busy(e.currentTarget, async () => {
+    const body = {};
+    $$('[data-q]', s.el).forEach((i) => { body[i.dataset.q] = i.value; });
+    try {
+      await PUT(`/cheques/${q.id}`, body);
+      toast('Kaydedildi', 'ok');
+      s.close();
+      onSaved && onSaved();
+    } catch (err) { handleErr(err); }
+  });
+}
+
+// =====================================================================
 // RAPORLAR
 // =====================================================================
 async function viewReports() {
@@ -1440,6 +1645,8 @@ async function viewReports() {
           <div class="stat"><div class="k">Veresiye Satış</div><div class="v">${tl(typ('veresiye'))}</div></div>
           <div class="stat"><div class="k">Nakit Tahsilat</div><div class="v neg">${tl(pay('nakit'))}</div></div>
           <div class="stat"><div class="k">Havale Tahsilat</div><div class="v neg">${tl(pay('havale'))}</div></div>
+          <div class="stat"><div class="k">Kredi Kartı Tahsilat</div><div class="v neg">${tl(pay('pos'))}</div></div>
+          <div class="stat"><div class="k">Çek Tahsilat</div><div class="v neg">${tl(pay('cek'))}</div></div>
           <div class="stat"><div class="k">Toplam Alacak (güncel)</div><div class="v pos">${tl(r.receivable)}</div></div>
         </div>
         <div class="card" style="padding:0;overflow:hidden"><h3 style="padding:14px 14px 0">Ürün Bazında Satış</h3><div class="tbl-wrap"><table class="tbl">
@@ -1449,10 +1656,28 @@ async function viewReports() {
         <div class="card" style="padding:0;overflow:hidden"><h3 style="padding:14px 14px 0">Müşteri Bazında Satış</h3><div class="tbl-wrap"><table class="tbl">
           <thead><tr><th>Müşteri</th><th class="n">Fiş</th><th class="n">Tutar</th></tr></thead>
           <tbody data-custs>${r.customers.map((c) => `<tr class="click" data-cid="${c.id}"><td>${esc(c.name)} <span class="muted">›</span></td><td class="n">${c.count}</td><td class="n">${money(c.total)}</td></tr>`).join('') || '<tr><td colspan="3" class="empty">Satış yok</td></tr>'}</tbody>
-        </table></div><p class="small muted" style="margin:0;padding:8px 14px 12px">Müşteriye dokunarak satılan ürünleri KG / KASA / ADET olarak görün.</p></div>`;
+        </table></div><p class="small muted" style="margin:0;padding:8px 14px 12px">Müşteriye dokunarak satılan ürünleri KG / KASA / ADET olarak görün.</p></div>
+        <div class="card">
+          <div class="page-title" style="font-size:16px;margin:0 0 8px">🖨️ Raporu Yazdır / Paylaş
+            <div class="actions"><button class="btn sm outline" data-preview>👁️ Fiş görünümü</button></div>
+          </div>
+          <div class="receipt-wrap hidden" data-prev>${receiptHtml(r)}</div>
+          <div class="receipt-actions" style="margin-top:6px">${printButtons()}</div>
+        </div>`;
       $('[data-custs]', out).onclick = (e) => {
         const tr = e.target.closest('[data-cid]');
         if (tr) customerReport(Number(tr.dataset.cid), r.from, r.to, load);
+      };
+      // Yazdırma: fişteki seçeneklerin hepsi (Yazdır, PDF, Paylaş, RawBT, Bluetooth, Bluefy)
+      prepareBluefy(r);
+      preparePdf(r);
+      $('[data-preview]', out).onclick = () => $('[data-prev]', out).classList.toggle('hidden');
+      $('.receipt-actions', out).onclick = async (e) => {
+        const b = e.target.closest('[data-act]');
+        if (!b) return;
+        await busy(b, async () => {
+          try { await handlePrintAction(b.dataset.act, r); } catch (err) { handleErr(err); }
+        });
       };
     } catch (e) { handleErr(e); }
   };

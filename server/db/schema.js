@@ -104,11 +104,33 @@ function schema(dialect) {
       created_at ${DT}${my ? ',\n      INDEX idx_pay_customer (customer_id),\n      INDEX idx_pay_date (date)' : ''}
     )${TAIL}`,
 
+    // Çek takibi: çekle yapılan her tahsilat için bir kayıt
+    `CREATE TABLE IF NOT EXISTS cheques (
+      id ${PK},
+      payment_id INTEGER NOT NULL,
+      customer_id INTEGER NOT NULL,
+      cheque_no ${STR(50)},
+      bank ${STR(100)},
+      branch ${STR(100)},
+      drawer ${STR(200)},
+      due_date ${STR(10)} NOT NULL,
+      amount ${MONEY} NOT NULL,
+      status ${STR(20)} NOT NULL DEFAULT 'portfoy',
+      status_date ${STR(10)},
+      endorsed_to ${STR(200)},
+      note ${TXT},
+      created_at ${DT}${my ? ',\n      INDEX idx_chq_due (due_date),\n      INDEX idx_chq_status (status),\n      INDEX idx_chq_payment (payment_id),\n      INDEX idx_chq_customer (customer_id)' : ''}
+    )${TAIL}`,
+
     IDX('idx_sales_customer', 'sales', 'customer_id'),
     IDX('idx_sales_date', 'sales', 'date'),
     IDX('idx_items_sale', 'sale_items', 'sale_id'),
     IDX('idx_items_product', 'sale_items', 'product_id'),
     IDX('idx_pay_customer', 'payments', 'customer_id'),
+    IDX('idx_chq_due', 'cheques', 'due_date'),
+    IDX('idx_chq_status', 'cheques', 'status'),
+    IDX('idx_chq_payment', 'cheques', 'payment_id'),
+    IDX('idx_chq_customer', 'cheques', 'customer_id'),
     IDX('idx_pay_date', 'payments', 'date'),
   ].filter(Boolean);
 }

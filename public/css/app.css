@@ -351,3 +351,17 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
 .erow-f input, .erow-f select { padding: 10px 8px; text-align: right; }
 .erow-f select { text-align: left; }
 .card.err-card { border: 1px solid #f3b4b4; background: #fff5f5; color: #8a1f1f; }
+
+/* ---------- Çek takibi ---------- */
+.seg.seg-grid { display: grid; grid-template-columns: 1fr 1fr; }
+.cheque-box { background: #f7faf7; border: 1px dashed var(--line); border-radius: 12px; padding: 4px 12px 12px; margin-top: 10px; }
+.chq-st { display: inline-block; border-radius: 6px; padding: 1px 7px; font-size: 12px; font-weight: 700; background: #eef1ee; color: var(--muted); }
+.chq-st.portfoy { background: #e7f0fb; color: var(--blue); }
+.chq-st.tahsil { background: var(--green-l); color: var(--green); }
+.chq-st.ciro { background: #f3ecfb; color: #6f42c1; }
+.chq-st.karsiliksiz { background: #fdecec; color: var(--red); }
+.li .right { text-align: right; white-space: nowrap; }
+.warn { color: var(--orange); }
+.banner { display: flex; align-items: center; gap: 10px; justify-content: space-between; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; border: 0; }
+.banner.edit { background: #fff4e0; border: 1px solid #f5c26b; color: #7a4b00; }
+.banner.danger { background: #fdecec; border: 1px solid #f3b4b4; color: #8a1f1f; }

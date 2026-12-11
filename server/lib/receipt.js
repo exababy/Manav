@@ -6,8 +6,18 @@ const settings = require('./settings');
 const { splitDate, HttpError } = require('./util');
 const { amountToWords } = require('./words');
 
-const PAY_LABEL = { veresiye: 'VERESİYE', nakit: 'PEŞİN', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI' };
-const METHOD_LABEL = { nakit: 'NAKİT', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI' };
+const PAY_LABEL = { veresiye: 'VERESİYE', nakit: 'PEŞİN', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI', cek: 'ÇEK' };
+const METHOD_LABEL = { nakit: 'NAKİT', havale: 'HAVALE/EFT', pos: 'KREDİ KARTI', cek: 'ÇEK' };
+const { CHEQUE_STATUS } = require('./cheque');
+
+/** Makbuzda gösterilecek çek bilgisi */
+function chequeInfo(q) {
+  if (!q) return null;
+  return {
+    no: q.cheque_no || '', bank: q.bank || '', branch: q.branch || '', drawer: q.drawer || '',
+    due: String(q.due_date || '').split('-').reverse().join('.'), status: q.status, statusLabel: CHEQUE_STATUS[q.status] || q.status,
+  };
+}
 
 function companyFrom(s) {
   return {
@@ -87,7 +97,9 @@ async function buildPaymentReceipt(db, id) {
   if (!p) throw new HttpError(404, 'Tahsilat bulunamadı');
   const s = await settings.getAll(db);
   const { date, time } = splitDate(p.date);
+  const cheque = p.method === 'cek' ? await db.get('SELECT * FROM cheques WHERE payment_id = ?', [id]) : null;
   return {
+    cheque: chequeInfo(cheque),
     type: 'payment',
     id: p.id,
     title: 'TAHSİLAT MAKBUZU',
@@ -110,4 +122,4 @@ async function buildPaymentReceipt(db, id) {
   };
 }
 
-module.exports = { buildSaleReceipt, buildPaymentReceipt, companyFrom, optionsFrom, PAY_LABEL, METHOD_LABEL };
+module.exports = { buildSaleReceipt, buildPaymentReceipt, companyFrom, optionsFrom, chequeInfo, PAY_LABEL, METHOD_LABEL };
