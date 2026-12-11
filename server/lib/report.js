@@ -58,4 +58,35 @@ function summaryDoc(base, s, printedAt) {
   };
 }
 
-module.exports = { pivotByUnit, reportDoc, summaryDoc };
+/**
+ * Müşteri bakiye listesi (Müşteriler sayfası).
+ * customers: [{ id, name, phone, balance, last_sale }], only: 'debt' ise sadece borcu olanlar
+ */
+function customerListDoc(customers, only, s, printedAt) {
+  const { companyFrom, optionsFrom } = require('./receipt');
+  const rows = customers
+    .filter((c) => (only === 'debt' ? Number(c.balance) > 0.005 : true))
+    .map((c) => ({ id: c.id, name: c.name, phone: c.phone || '', balance: round2(c.balance), last_sale: c.last_sale || null }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  const receivable = round2(rows.reduce((a, c) => a + (c.balance > 0 ? c.balance : 0), 0));
+  const credit = round2(rows.reduce((a, c) => a + (c.balance < 0 ? -c.balance : 0), 0));
+  const date = String(printedAt).slice(0, 10);
+  return {
+    type: 'clist',
+    id: 0,
+    only: only === 'debt' ? 'debt' : 'all',
+    title: 'MÜŞTERİ BAKİYE LİSTESİ',
+    docNo: `Musteri-Bakiye-${date}`,
+    date,
+    rows,
+    count: rows.length,
+    receivable,
+    credit,
+    net: round2(receivable - credit),
+    company: companyFrom(s),
+    options: optionsFrom(s),
+    printedAt,
+  };
+}
+
+module.exports = { pivotByUnit, reportDoc, summaryDoc, customerListDoc };

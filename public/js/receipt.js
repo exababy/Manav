@@ -90,7 +90,40 @@ function summaryHtml(rc) {
     </div>`;
 }
 
+/** Müşteri bakiye listesi görünümü */
+function listHtml(rc) {
+  const c = rc.company;
+  const narrow = rc.options.paperWidth === 58;
+  return `
+    <div class="receipt ${narrow ? 'w58' : ''}">
+      <div class="center">
+        <div style="font-size:17px;font-weight:800">${esc(c.name)}</div>
+        ${c.branch ? `<div style="font-weight:700">${esc(c.branch)}</div>` : ''}
+        ${c.phone ? `<div class="small" style="font-weight:700">TEL : ${esc(c.phone)}</div>` : ''}
+      </div>
+      <hr>
+      <div class="ttl">${esc(rc.title)}</div>
+      <div class="center">Tarih: ${dmy(rc.date)}${rc.only === 'debt' ? ' · Sadece borcu olanlar' : ''}</div>
+      <hr class="d">
+      <table class="it">
+        <tr><td class="nm"><b>Müşteri</b></td><td class="n"><b>Bakiye</b></td></tr>
+        ${rc.rows.map((x) => `<tr><td class="nm">${esc(x.name)}</td><td class="n">${x.balance > 0 ? `<b>${money(x.balance)}</b>` : money(x.balance)}</td></tr>`).join('')}
+      </table>
+      ${rc.rows.length ? '' : '<div class="center" style="padding:6px 0">Listede müşteri yok</div>'}
+      <hr class="d">
+      <div class="tt" style="margin-left:0">
+        <div class="r"><span>Müşteri sayısı :</span><b>${rc.count}</b></div>
+        <div class="r"><span><b>Toplam alacak :</b></span><b>${money(rc.receivable)}</b></div>
+        ${rc.credit ? `<div class="r"><span>Fazla ödeme / avans :</span><b>${money(rc.credit)}</b></div>` : ''}
+      </div>
+      <hr>
+      ${rc.printedAt ? `<div class="center small">Yazdırma: ${dmy(rc.printedAt)} ${String(rc.printedAt).slice(11, 16)}</div>` : ''}
+      ${rc.options.footer ? `<div class="ft">${esc(rc.options.footer)}</div>` : ''}
+    </div>`;
+}
+
 export function receiptHtml(rc) {
+  if (rc.type === 'clist') return listHtml(rc);
   if (rc.type === 'sreport') return summaryHtml(rc);
   if (rc.type === 'creport') return reportHtml(rc);
   const c = rc.company;

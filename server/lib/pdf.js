@@ -459,6 +459,68 @@ function layoutSummary(doc, r, draw) {
   return y;
 }
 
+/** Müşteri bakiye listesi, termal fiş görünümünde */
+function layoutList(doc, r, draw) {
+  const W = doc.page.width;
+  const M = 8;
+  const IW = W - M * 2;
+  const narrow = r.options.paperWidth === 58;
+  let y = M + 2;
+  const text = (str, x, yy, opts = {}) => { if (draw) doc.text(str, x, yy, { lineBreak: false, ...opts }); };
+  const line = (yy, dash = false) => {
+    if (!draw) return;
+    doc.save().lineWidth(0.5);
+    if (dash) doc.dash(2, { space: 2 });
+    doc.moveTo(M, yy).lineTo(W - M, yy).stroke();
+    doc.restore();
+  };
+  const para = (str, font, size, opts = {}) => {
+    doc.font(font).fontSize(size);
+    const h = doc.heightOfString(str, { width: IW, ...opts });
+    if (draw) doc.text(str, M, y, { width: IW, ...opts });
+    y += h;
+  };
+  const c = r.company;
+  para(c.name || '', 'B', 13, { align: 'center' });
+  if (c.branch) para(c.branch, 'B', 9, { align: 'center' });
+  if (c.phone) para(`TEL : ${c.phone}`, 'B', 7, { align: 'center' });
+  y += 4; line(y); y += 6;
+  para(r.title, 'B', 10, { align: 'center' });
+  y += 2;
+  para(`Tarih: ${dmy(r.date)}${r.only === 'debt' ? '  ·  Sadece borcu olanlar' : ''}`, 'R', 8, { align: 'center' });
+  y += 5; line(y, true); y += 4;
+  const fs = 7.6;
+  const rowH = fs + 3.6;
+  doc.font('B').fontSize(7);
+  text('Müşteri', M, y);
+  text('Bakiye', M, y, { width: IW, align: 'right' });
+  y += rowH;
+  for (const x of r.rows) {
+    doc.font('R').fontSize(fs);
+    text(fit(doc, x.name, IW * (narrow ? 0.6 : 0.68)), M, y);
+    doc.font(x.balance > 0 ? 'B' : 'R').fontSize(fs);
+    text(fmtMoney(x.balance), M, y, { width: IW, align: 'right' });
+    y += rowH;
+  }
+  if (!r.rows.length) para('Listede müşteri yok.', 'R', 8, { align: 'center' });
+  y += 2; line(y, true); y += 8;
+  const tot = (label, val, bold) => {
+    doc.font(bold ? 'B' : 'R').fontSize(9);
+    text(`${label} :`, M, y, { width: IW * 0.6 });
+    doc.font('B').fontSize(9);
+    text(typeof val === 'string' ? val : fmtMoney(val), M + IW * 0.4, y, { width: IW * 0.6, align: 'right' });
+    y += 14;
+  };
+  tot('Müşteri sayısı', String(r.count));
+  tot('Toplam alacak', r.receivable, true);
+  if (r.credit) tot('Fazla ödeme / avans', r.credit);
+  y += 2; line(y); y += 6;
+  if (r.printedAt) para(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`, 'R', 7, { align: 'center' });
+  if (r.options.footer) para(r.options.footer, 'R', 9, { align: 'center' });
+  y += M + 6;
+  return y;
+}
+
 /**
  * Fiş modelinden PDF üretir. Parçaları (Uint8Array) döndürür.
  * Sunucu ve tarayıcı (GitHub Pages demo) aynı kodu kullanır.
@@ -466,7 +528,7 @@ function layoutSummary(doc, r, draw) {
 function renderPdf(PDFDocument, fonts, r) {
   const width = (r.options.paperWidth === 58 ? 58 : 80) * MM;
   const measure = newDoc(PDFDocument, fonts, width, 2000);
-  const draw = r.type === 'creport' ? layoutReport : r.type === 'sreport' ? layoutSummary : layout;
+  const draw = { creport: layoutReport, sreport: layoutSummary, clist: layoutList }[r.type] || layout;
   const height = Math.ceil(draw(measure, r, false));
   const doc = newDoc(PDFDocument, fonts, width, Math.max(height, 120));
   draw(doc, r, true);

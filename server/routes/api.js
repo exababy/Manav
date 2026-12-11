@@ -7,7 +7,7 @@ const settings = require('../lib/settings');
 const auth = require('../lib/auth');
 const { CATALOG } = require('../lib/catalog');
 const { buildSaleReceipt, buildPaymentReceipt } = require('../lib/receipt');
-const { pivotByUnit, reportDoc, summaryDoc } = require('../lib/report');
+const { pivotByUnit, reportDoc, summaryDoc, customerListDoc } = require('../lib/report');
 const { chequeFields, statusChange } = require('../lib/cheque');
 const { receiptPdf } = require('../lib/pdf-node');
 const { receiptEscpos } = require('../lib/escpos');
@@ -85,6 +85,7 @@ module.exports = function api(db, secret) {
     let rc;
     if (p.type === 'creport') rc = await buildCustomerReport(Number(p.id), { from: p.from, to: p.to });
     else if (p.type === 'sreport') rc = await buildSummary({ from: p.from, to: p.to });
+    else if (p.type === 'clist') rc = await buildCustomerList(p.only);
     else rc = await buildReceipt(p.type, Number(p.id));
     res.json({ receipt: rc, escpos: escposFor(rc, await settings.getAll(db)).toString('base64') });
   }));
@@ -870,6 +871,36 @@ module.exports = function api(db, secret) {
     };
     return reportDoc(base, await settings.getAll(db), nowStr());
   }
+
+  // ---------- Müşteri bakiye listesi (Müşteriler sayfası yazdırma)
+  async function buildCustomerList(only) {
+    const rows = await db.all(`${CUSTOMER_SELECT} WHERE c.active = 1`);
+    return customerListDoc(rows, only, await settings.getAll(db), nowStr());
+  }
+
+  r.get('/reports/customers', h(async (req, res) => {
+    res.json(applyWidth(await buildCustomerList(req.query.only), req.query));
+  }));
+
+  r.get('/reports/customers.pdf', h(async (req, res) => {
+    const rc = applyWidth(await buildCustomerList(req.query.only), req.query);
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${rc.docNo}.pdf"`);
+    res.send(await receiptPdf(rc));
+  }));
+
+  r.get('/reports/customers/escpos', h(async (req, res) => {
+    const rc = applyWidth(await buildCustomerList(req.query.only), req.query);
+    const buf = escposFor(rc, await settings.getAll(db), req.query);
+    if (req.query.format === 'base64') return res.json({ base64: buf.toString('base64') });
+    res.set('Content-Type', 'application/octet-stream');
+    res.send(buf);
+  }));
+
+  r.post('/reports/customers/print-link', h(async (req, res) => {
+    const only = req.query.only === 'debt' ? 'debt' : 'all';
+    res.json({ token: auth.signToken({ p: 'print', type: 'clist', id: 0, only }, secret, 24 * 7) });
+  }));
 
   r.get('/reports/customer', h(async (req, res) => {
     res.json(applyWidth(await buildCustomerReport(Number(req.query.customer_id), req.query), req.query));

@@ -1126,8 +1126,39 @@ async function viewCustomers() {
       <div style="height:10px"></div>
       <div class="stats" data-sum></div>
       <div class="list" data-list></div>
+      <div class="card" style="margin-top:14px">
+        <div class="page-title" style="font-size:16px;margin:0 0 4px">🖨️ Bakiye Listesini Yazdır / Paylaş
+          <div class="actions"><button class="btn sm outline" data-preview>👁️ Fiş görünümü</button></div>
+        </div>
+        <div class="switch"><span>Sadece borcu olan müşteriler</span><input type="checkbox" data-only></div>
+        <div class="receipt-wrap hidden" data-prev></div>
+        <div class="receipt-actions" style="margin-top:6px">${printButtons()}</div>
+      </div>
     </div>`;
   bindTopbar(() => viewCustomers());
+  // Bakiye listesi yazdırma: fişteki seçeneklerin hepsi (Yazdır, PDF, Paylaş, RawBT, Bluetooth, Bluefy)
+  let listDoc = null;
+  const loadList = async () => {
+    try {
+      listDoc = await GET(`/reports/customers?only=${$('[data-only]').checked ? 'debt' : 'all'}`);
+      $('[data-prev]').innerHTML = receiptHtml(listDoc);
+      prepareBluefy(listDoc);
+      preparePdf(listDoc);
+    } catch (e) { handleErr(e); }
+  };
+  const listReady = loadList();
+  $('[data-only]').onchange = () => loadList();
+  $('[data-preview]').onclick = () => $('[data-prev]').classList.toggle('hidden');
+  $('.receipt-actions').onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    await busy(b, async () => {
+      try {
+        await listReady;
+        if (listDoc) await handlePrintAction(b.dataset.act, listDoc);
+      } catch (err) { handleErr(err); }
+    });
+  };
   const total = state.customers.reduce((a, c) => a + (c.balance > 0 ? c.balance : 0), 0);
   $('[data-sum]').innerHTML = `<div class="stat"><div class="k">Müşteri Sayısı</div><div class="v">${state.customers.length}</div></div><div class="stat"><div class="k">Toplam Alacak</div><div class="v pos">${tl(total)}</div></div>`;
   const draw = () => {

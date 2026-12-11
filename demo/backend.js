@@ -9,7 +9,7 @@ const { CATALOG } = require('../server/lib/catalog');
 const { amountToWords } = require('../server/lib/words');
 const { receiptEscpos } = require('../server/lib/escpos');
 const { renderPdf } = require('../server/lib/pdf');
-const { pivotByUnit, reportDoc, summaryDoc } = require('../server/lib/report');
+const { pivotByUnit, reportDoc, summaryDoc, customerListDoc } = require('../server/lib/report');
 const { chequeFields, statusChange } = require('../server/lib/cheque');
 const { chequeInfo } = require('../server/lib/receipt');
 const { nowStr, todayStr, round2, round3, pad, splitDate, HttpError } = require('../server/lib/util');
@@ -745,6 +745,20 @@ const reportEscposB64 = (rc) => {
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin);
 };
+const buildCustomerList = (only) => customerListDoc(db.customers.filter((c) => c.active).map(customerRow), only, settingsAll(), nowStr());
+on('GET', '/reports/customers', ({ query }) => withWidth(buildCustomerList(query.only), query));
+on('GET', '/reports/customers\\.pdf', ({ query }) => receiptPdf(withWidth(buildCustomerList(query.only), query)));
+on('GET', '/reports/customers/escpos', ({ query }) => {
+  const b64 = reportEscposB64(withWidth(buildCustomerList(query.only), query));
+  if (query.format === 'base64') return { base64: b64 };
+  return Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)).buffer;
+});
+on('POST', '/reports/customers/print-link', ({ query }) => {
+  const rc = buildCustomerList(query.only);
+  const json = JSON.stringify({ receipt: rc, escpos: reportEscposB64(rc) });
+  const utf8 = String.fromCharCode(...new TextEncoder().encode(json));
+  return { data: btoa(utf8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
+});
 on('GET', '/reports/customer', ({ query }) => withWidth(buildCustomerReport(Number(query.customer_id), query), query));
 on('GET', '/reports/customer\\.pdf', ({ query }) => receiptPdf(withWidth(buildCustomerReport(Number(query.customer_id), query), query)));
 on('GET', '/reports/customer/escpos', ({ query }) => {

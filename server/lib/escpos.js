@@ -55,6 +55,7 @@ function wrap(s, n) {
 function receiptEscpos(r, opts = {}) {
   if (r.type === 'creport') return reportEscpos(r, opts);
   if (r.type === 'sreport') return summaryEscpos(r, opts);
+  if (r.type === 'clist') return listEscpos(r, opts);
   const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
   const N = r.options.paperWidth === 58 ? 32 : 48;
   const bytes = [];
@@ -329,6 +330,66 @@ function summaryEscpos(r, opts = {}) {
       else ln(lr(`${x.name.slice(0, N - 14)} (${x.count})`, fmtMoney(x.total), N));
     }
   }
+  sep();
+  align('center');
+  if (r.printedAt) ln(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`);
+  if (r.options.footer) ln(r.options.footer);
+  align('left');
+  const feed = Math.max(0, Math.min(10, Number(opts.feed ?? 4)));
+  for (let i = 0; i < feed; i++) raw(0x0a);
+  if (opts.cut !== false && String(opts.cut) !== '0') raw(GS, 0x56, 0x42, 0x00);
+  return typeof Buffer !== 'undefined' ? Buffer.from(bytes) : Uint8Array.from(bytes);
+}
+
+/** Müşteri bakiye listesi (58mm = 32, 80mm = 48 karakter) */
+function listEscpos(r, opts = {}) {
+  const charset = opts.charset === 'ascii' ? 'ascii' : 'cp857';
+  const N = r.options.paperWidth === 58 ? 32 : 48;
+  const bytes = [];
+  const raw = (...b) => bytes.push(...b);
+  const txt = (s) => bytes.push(...encode(s, charset));
+  const ln = (s = '') => { txt(s); raw(0x0a); };
+  const align = (a) => raw(ESC, 0x61, a === 'center' ? 1 : a === 'right' ? 2 : 0);
+  const bold = (on) => raw(ESC, 0x45, on ? 1 : 0);
+  const size = (w, h) => raw(GS, 0x21, ((w - 1) << 4) | (h - 1));
+  const sep = (ch = '-') => ln(ch.repeat(N));
+
+  raw(ESC, 0x40);
+  if (charset === 'cp857') raw(ESC, 0x74, Number(opts.codepage ?? 13) & 0xff);
+  const c = r.company;
+  align('center');
+  bold(true);
+  size(2, 2);
+  for (const l of wrap(c.name || '', Math.floor(N / 2))) ln(l);
+  size(1, 1);
+  if (c.branch) ln(c.branch);
+  bold(false);
+  if (c.phone) ln(`TEL : ${c.phone}`);
+  sep('=');
+  bold(true);
+  ln(r.title);
+  bold(false);
+  ln(`Tarih: ${dmy(r.date)}`);
+  if (r.only === 'debt') ln('Sadece borcu olanlar');
+  align('left');
+  sep();
+  bold(true);
+  ln(lr('Müşteri', 'Bakiye', N));
+  bold(false);
+  sep();
+  for (const x of r.rows) {
+    const v = fmtMoney(x.balance);
+    ln(lr(x.name.slice(0, N - v.length - 1), v, N));
+  }
+  if (!r.rows.length) { align('center'); ln('Listede müşteri yok'); align('left'); }
+  sep();
+  ln(lr('Müşteri sayısı :', String(r.count), N));
+  bold(true);
+  size(1, 2);
+  ln(lr('Toplam alacak :', fmtMoney(r.receivable), N));
+  size(1, 1);
+  bold(false);
+  if (r.credit) ln(lr('Fazla ödeme / avans :', fmtMoney(r.credit), N));
   sep();
   align('center');
   if (r.printedAt) ln(`Yazdırma: ${dmy(r.printedAt)} ${String(r.printedAt).slice(11, 16)}`);

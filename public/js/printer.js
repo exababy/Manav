@@ -17,6 +17,10 @@ export const caps = {
 // ---------- Belge adresleri (satış/tahsilat fişi veya müşteri satış raporu) ----------
 function docPath(rc, kind) {
   const w = `width=${rc.options.paperWidth}`;
+  if (rc.type === 'clist') {
+    const q = `only=${rc.only}&${w}`;
+    return { pdf: `/reports/customers.pdf?${q}`, escpos: `/reports/customers/escpos?${q}`, link: `/reports/customers/print-link?${q}` }[kind];
+  }
   if (rc.type === 'sreport') {
     const q = `from=${rc.from}&to=${rc.to}&${w}`;
     return { pdf: `/reports/summary.pdf?${q}`, escpos: `/reports/summary/escpos?${q}`, link: `/reports/summary/print-link?${q}` }[kind];

@@ -352,6 +352,30 @@ test('kredi kartı ve çek tahsilatı, çek takibi', async () => {
     const q2 = list.rows.find((x) => x.payment_id === ck2.id);
     assert.strictEqual(q2.status, 'iptal');
     assert.strictEqual((await call('PUT', `/cheques/${q2.id}/status`, { status: 'tahsil' })).status, 400);
+    // Müşteri bakiye listesi (Müşteriler sayfası yazdırma)
+    await call('POST', '/customers', { name: 'Avanslı Müşteri', opening_balance: -150 });
+    const all = (await call('GET', '/reports/customers')).data;
+    assert.strictEqual(all.type, 'clist');
+    const me = all.rows.find((x) => x.id === cid);
+    assert.strictEqual(me.balance, 600);
+    assert.ok(all.credit >= 150);
+    assert.strictEqual(all.receivable, Math.round(all.rows.filter((x) => x.balance > 0).reduce((t, x) => t + x.balance, 0) * 100) / 100);
+    const debt = (await call('GET', '/reports/customers?only=debt')).data;
+    assert.ok(debt.rows.every((x) => x.balance > 0));
+    assert.ok(!debt.rows.some((x) => x.name === 'Avanslı Müşteri'));
+    for (const w of ['80', '58']) {
+      assert.strictEqual((await call('GET', `/reports/customers.pdf?only=debt&width=${w}`)).data.slice(0, 4).toString(), '%PDF');
+      assert.strictEqual((await call('GET', `/reports/customers/escpos?width=${w}`)).data[0], 0x1b);
+    }
+    fs.writeFileSync(path.join(tmp, 'clist.pdf'), (await call('GET', '/reports/customers.pdf')).data);
+    const clink = (await call('POST', '/reports/customers/print-link?only=debt')).data;
+    const keepT = token;
+    token = null;
+    const cprint = await call('GET', `/print/${clink.token}`);
+    token = keepT;
+    assert.strictEqual(cprint.status, 200);
+    assert.deepStrictEqual([cprint.data.receipt.type, cprint.data.receipt.only], ['clist', 'debt']);
+
     assert.strictEqual(await bal(), 600);
   } finally {
     server.close();
